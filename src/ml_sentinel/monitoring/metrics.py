@@ -91,6 +91,16 @@ MONITORING_EVALUATION_TIMESTAMP = Gauge(
     "Unix timestamp of the most recent drift monitoring request.",
 )
 
+MONITORING_AVERAGE_LATENCY_MS = Gauge(
+    "ml_sentinel_monitoring_average_latency_ms",
+    "Average latency of recent predictions for the current model.",
+)
+
+MONITORING_P95_LATENCY_MS = Gauge(
+    "ml_sentinel_monitoring_p95_latency_ms",
+    "P95 latency of recent predictions for the current model.",
+)
+
 
 MODEL_QUALITY = Gauge(
     "ml_sentinel_model_quality",

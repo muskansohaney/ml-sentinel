@@ -25,6 +25,18 @@ groups:
           summary: ML Sentinel detected prediction drift
           description: The live prediction distribution differs from the reference model predictions.
 
+      - alert: MLHighPredictionLatency
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_monitoring_p95_latency_ms > 500
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel P95 prediction latency is high
+          description: P95 prediction latency exceeded the 500 ms policy threshold.
+
       - alert: MLModelQualityBelowThreshold
         expr: |
           ml_sentinel_monitoring_evaluated == 1

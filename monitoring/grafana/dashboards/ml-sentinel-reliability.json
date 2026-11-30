@@ -710,6 +710,63 @@
       ],
       "title": "Prediction drift score",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 500
+              }
+            ]
+          },
+          "unit": "ms"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 31
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "expr": "ml_sentinel_monitoring_average_latency_ms",
+          "legendFormat": "Average latency",
+          "refId": "A"
+        },
+        {
+          "expr": "ml_sentinel_monitoring_p95_latency_ms",
+          "legendFormat": "P95 latency",
+          "refId": "B"
+        }
+      ],
+      "title": "Prediction latency",
+      "type": "timeseries"
     }
   ],
   "refresh": "15s",
@@ -730,6 +787,6 @@
   "timezone": "browser",
   "title": "ML Sentinel Reliability",
   "uid": "ml-sentinel-reliability",
-  "version": 3,
+  "version": 4,
   "weekStart": ""
 }

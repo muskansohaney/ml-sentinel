@@ -2,6 +2,7 @@ import pytest
 
 from ml_sentinel.monitoring.observations import (
     load_recent_predictions,
+    load_recent_latency,
     record_prediction,
 )
 
@@ -87,3 +88,27 @@ def test_record_prediction_rejects_missing_features(tmp_path):
             actual_target=None,
             model_version="1",
         )
+
+
+def test_load_recent_latency_returns_average_and_p95(tmp_path):
+    database_path = tmp_path / "monitoring.sqlite3"
+
+    for latency_ms in (100.0, 200.0, 300.0, 600.0):
+        record_prediction(
+            database_path,
+            {
+                "temperature": 50.0,
+                "pressure": 100.0,
+                "vibration": 0.5,
+                "load": 50.0,
+            },
+            prediction=0,
+            actual_target=0,
+            model_version="current",
+            latency_ms=latency_ms,
+        )
+
+    average, p95 = load_recent_latency(database_path, "current")
+
+    assert average == 300.0
+    assert p95 == 600.0

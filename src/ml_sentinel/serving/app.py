@@ -24,12 +24,15 @@ from ml_sentinel.monitoring.metrics import (
     DRIFTED_FEATURE_COUNT,
     FEATURE_DRIFT_DETECTED,
     FEATURE_DRIFT_SCORE,
+    MODEL_LATENCY_MS,
     MODEL_QUALITY,
     PREDICTION_DRIFT_DETECTED,
     PREDICTION_DRIFT_SCORE,
     MONITORING_DRIFT_SHARE,
     MONITORING_EVALUATED,
     MONITORING_EVALUATION_TIMESTAMP,
+    MONITORING_AVERAGE_LATENCY_MS,
+    MONITORING_P95_LATENCY_MS,
     MONITORING_OBSERVATION_COUNT,
     MONITORING_QUALITY_OBSERVATION_COUNT,
     PREDICTION_COUNT,
@@ -41,6 +44,7 @@ from ml_sentinel.monitoring.observations import (
     MAX_PRODUCTION_OBSERVATIONS,
     MIN_PRODUCTION_OBSERVATIONS,
     load_recent_predictions,
+    load_recent_latency,
     record_prediction,
 )
 from ml_sentinel.monitoring.service import (
@@ -98,6 +102,8 @@ class DriftMonitoringResponse(BaseModel):
     drift_share_threshold: float
     feature_drift_threshold: float
     model_quality: float | None
+    average_latency_ms: float | None
+    p95_latency_ms: float | None
     policy_action: str | None
     features: dict[str, FeatureDriftResponse]
     prediction_drift: dict[str, float | bool | None]
@@ -158,6 +164,8 @@ def update_monitoring_metrics(
     model_quality: float | None,
     feature_drift: dict[str, dict[str, float | bool | None]] | None,
     prediction_drift: dict[str, float | bool | None] | None,
+    average_latency_ms: float | None,
+    p95_latency_ms: float | None,
 ) -> None:
     MONITORING_OBSERVATION_COUNT.set(observation_count)
     MONITORING_QUALITY_OBSERVATION_COUNT.set(quality_observation_count)
@@ -192,6 +200,18 @@ def update_monitoring_metrics(
         if prediction_detected is None
         else 1 if prediction_detected else 0
     )
+    MONITORING_AVERAGE_LATENCY_MS.set(
+        float("nan")
+        if average_latency_ms is None
+        else average_latency_ms
+    )
+    MONITORING_P95_LATENCY_MS.set(
+        float("nan")
+        if p95_latency_ms is None
+        else p95_latency_ms
+    )
+    if p95_latency_ms is not None:
+        MODEL_LATENCY_MS.set(p95_latency_ms)
 
 
 @app.get(
@@ -201,6 +221,11 @@ def update_monitoring_metrics(
 def monitoring_drift():
     """Report drift and quality from recent predictions served locally."""
     production_data, quality = load_recent_predictions(
+        MONITORING_DB_PATH,
+        MODEL_VERSION,
+        limit=MAX_PRODUCTION_OBSERVATIONS,
+    )
+    average_latency_ms, p95_latency_ms = load_recent_latency(
         MONITORING_DB_PATH,
         MODEL_VERSION,
         limit=MAX_PRODUCTION_OBSERVATIONS,
@@ -218,6 +243,8 @@ def monitoring_drift():
             model_quality=quality.accuracy,
             feature_drift=None,
             prediction_drift=None,
+            average_latency_ms=average_latency_ms,
+            p95_latency_ms=p95_latency_ms,
         )
         return DriftMonitoringResponse(
             monitoring_status="insufficient_data",
@@ -230,6 +257,8 @@ def monitoring_drift():
             drift_share_threshold=DRIFT_SHARE_THRESHOLD,
             feature_drift_threshold=FEATURE_DRIFT_THRESHOLD,
             model_quality=quality.accuracy,
+            average_latency_ms=average_latency_ms,
+            p95_latency_ms=p95_latency_ms,
             policy_action=None,
             features={},
             prediction_drift={
@@ -250,6 +279,7 @@ def monitoring_drift():
         reference_data,
         production_features,
         quality,
+        latency_ms=p95_latency_ms,
         reference_predictions=reference_predictions,
         production_predictions=production_predictions,
     )
@@ -264,6 +294,8 @@ def monitoring_drift():
         model_quality=snapshot.signals.model_quality,
         feature_drift=snapshot.feature_drift,
         prediction_drift=snapshot.prediction_drift,
+        average_latency_ms=average_latency_ms,
+        p95_latency_ms=p95_latency_ms,
     )
 
     return DriftMonitoringResponse(
@@ -277,6 +309,8 @@ def monitoring_drift():
         drift_share_threshold=snapshot.drift_share_threshold,
         feature_drift_threshold=snapshot.feature_drift_threshold,
         model_quality=snapshot.signals.model_quality,
+        average_latency_ms=average_latency_ms,
+        p95_latency_ms=p95_latency_ms,
         policy_action=action.value,
         features={
             name: FeatureDriftResponse(**details)
@@ -303,12 +337,14 @@ def predict(request: PredictionRequest):
         )
 
         prediction = int(MODEL.predict(features)[0])
+        latency_seconds = time.perf_counter() - start_time
         record_prediction(
             MONITORING_DB_PATH,
             features.iloc[0].to_dict(),
             prediction,
             request.actual_target,
             MODEL_VERSION,
+            latency_ms=latency_seconds * 1000,
         )
         if request.actual_target is not None:
             result = (
@@ -322,10 +358,6 @@ def predict(request: PredictionRequest):
                 model_version=MODEL_VERSION,
                 result=result,
             ).inc()
-
-        latency_seconds = (
-            time.perf_counter() - start_time
-        )
 
         PREDICTION_COUNT.labels(
             model_name=MODEL_NAME,

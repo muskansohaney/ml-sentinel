@@ -25,10 +25,22 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             prediction INTEGER NOT NULL,
             actual_target INTEGER,
             model_version TEXT NOT NULL,
+            latency_ms REAL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """
     )
+    columns = {
+        row[1]
+        for row in connection.execute(
+            "PRAGMA table_info(prediction_observations)"
+        )
+    }
+    if "latency_ms" not in columns:
+        connection.execute(
+            "ALTER TABLE prediction_observations "
+            "ADD COLUMN latency_ms REAL"
+        )
 
 
 def record_prediction(
@@ -37,6 +49,7 @@ def record_prediction(
     prediction: int,
     actual_target: int | None,
     model_version: str,
+    latency_ms: float | None = None,
 ) -> None:
     missing_features = [
         column for column in FEATURE_COLUMNS if column not in features
@@ -47,17 +60,20 @@ def record_prediction(
     database_path = Path(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
-    placeholders = ", ".join("?" for _ in range(len(FEATURE_COLUMNS) + 3))
+    placeholders = ", ".join("?" for _ in range(len(FEATURE_COLUMNS) + 4))
     insert_columns = ", ".join(
         [
             *(f'"{column}"' for column in FEATURE_COLUMNS),
             "prediction",
             "actual_target",
             "model_version",
+            "latency_ms",
         ]
     )
     values = [float(features[column]) for column in FEATURE_COLUMNS]
-    values.extend([prediction, actual_target, model_version])
+    values.extend(
+        [prediction, actual_target, model_version, latency_ms]
+    )
 
     with sqlite3.connect(database_path, timeout=10) as connection:
         _ensure_schema(connection)
@@ -126,3 +142,45 @@ def load_recent_predictions(
         ],
         QualitySnapshot(correct=correct, incorrect=incorrect),
     )
+
+
+def load_recent_latency(
+    database_path: str | Path,
+    model_version: str,
+    *,
+    limit: int = MAX_PRODUCTION_OBSERVATIONS,
+) -> tuple[float | None, float | None]:
+    """Return average and P95 latency in milliseconds for recent requests."""
+
+    if limit < 1:
+        raise ValueError("Observation limit must be at least one.")
+
+    database_path = Path(database_path)
+    if not database_path.exists():
+        return None, None
+
+    with sqlite3.connect(database_path, timeout=10) as connection:
+        _ensure_schema(connection)
+        rows = connection.execute(
+            """
+            SELECT latency_ms
+            FROM prediction_observations
+            WHERE model_version = ?
+              AND latency_ms IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (model_version, limit),
+        ).fetchall()
+
+    if not rows:
+        return None, None
+
+    latency_values = sorted(float(row[0]) for row in rows)
+    average = sum(latency_values) / len(latency_values)
+    percentile_index = (
+        max(0, int(round(0.95 * (len(latency_values) - 1))))
+    )
+    p95 = latency_values[percentile_index]
+
+    return float(average), float(p95)
