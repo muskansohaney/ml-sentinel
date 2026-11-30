@@ -12,6 +12,56 @@ from ml_sentinel.data.schema import FEATURE_COLUMNS
 
 DRIFT_SHARE_THRESHOLD = 0.5
 FEATURE_DRIFT_THRESHOLD = 0.1
+PREDICTION_DRIFT_THRESHOLD = 0.1
+
+
+def detect_prediction_drift(
+    reference_predictions: pd.Series,
+    production_predictions: pd.Series,
+    *,
+    drift_threshold: float = PREDICTION_DRIFT_THRESHOLD,
+) -> dict[str, Any]:
+    """Compare reference and production prediction distributions."""
+
+    if len(reference_predictions) == 0 or len(production_predictions) == 0:
+        raise ValueError("Prediction drift requires non-empty datasets.")
+
+    if not 0 < drift_threshold <= 1:
+        raise ValueError(
+            "Prediction drift threshold must be greater than zero and at most one."
+        )
+
+    reference = pd.DataFrame({"prediction": reference_predictions})
+    production = pd.DataFrame({"prediction": production_predictions})
+    report = Report([DataDriftPreset()])
+    results = report.run(
+        current_data=production,
+        reference_data=reference,
+    ).dict()
+
+    for metric in results.get("metrics", []):
+        metric_name = metric.get("metric_name", "")
+        if metric_name.startswith("ValueDrift("):
+            raw_score = float(metric.get("value", 0.0))
+            config = metric.get("config", {})
+            method = str(config.get("method", metric_name))
+            if "p_value" in method.lower() or "p-value" in method.lower():
+                drift_score = 1.0 - raw_score
+                detected = raw_score <= float(config.get("threshold", 0.05))
+            else:
+                drift_score = raw_score
+                detected = drift_score >= drift_threshold
+            return {
+                "drift_detected": detected,
+                "drift_score": drift_score,
+                "drift_threshold": drift_threshold,
+            }
+
+    return {
+        "drift_detected": False,
+        "drift_score": None,
+        "drift_threshold": drift_threshold,
+    }
 
 
 def detect_drift(

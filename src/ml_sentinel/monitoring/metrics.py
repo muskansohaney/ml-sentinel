@@ -56,6 +56,16 @@ FEATURE_DRIFT_DETECTED = Gauge(
     ["feature"],
 )
 
+PREDICTION_DRIFT_SCORE = Gauge(
+    "ml_sentinel_prediction_drift_score",
+    "Evidently drift score for the prediction distribution.",
+)
+
+PREDICTION_DRIFT_DETECTED = Gauge(
+    "ml_sentinel_prediction_drift_detected",
+    "Whether the production prediction distribution is drifted.",
+)
+
 MONITORING_OBSERVATION_COUNT = Gauge(
     "ml_sentinel_monitoring_observation_count",
     "Recent production observations considered by drift monitoring.",

@@ -3,7 +3,10 @@ from datetime import datetime, timezone
 import pytest
 
 from ml_sentinel.data.generator import DataScenario, generate_data
-from ml_sentinel.drift.detector import detect_drift
+from ml_sentinel.drift.detector import (
+    detect_drift,
+    detect_prediction_drift,
+)
 
 
 def test_normal_data_has_no_drift():
@@ -132,4 +135,27 @@ def test_drift_rejects_invalid_thresholds(
             production,
             feature_drift_threshold=feature_threshold,
             drift_share_threshold=share_threshold,
+        )
+
+
+def test_prediction_drift_detects_distribution_change():
+    import pandas as pd
+
+    reference = pd.Series([0] * 100)
+    production = pd.Series([1] * 100)
+
+    result = detect_prediction_drift(reference, production)
+
+    assert result["drift_detected"] is True
+    assert result["drift_score"] is not None
+    assert result["drift_threshold"] == 0.1
+
+
+def test_prediction_drift_rejects_empty_data():
+    import pandas as pd
+
+    with pytest.raises(ValueError, match="non-empty"):
+        detect_prediction_drift(
+            pd.Series(dtype=int),
+            pd.Series([0, 1]),
         )

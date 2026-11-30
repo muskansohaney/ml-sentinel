@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pandas as pd
 
-from ml_sentinel.drift.detector import detect_drift
+from ml_sentinel.drift.detector import (
+    detect_drift,
+    detect_prediction_drift,
+)
 from ml_sentinel.monitoring.signals import (
     QualitySnapshot,
     build_reliability_signals,
@@ -24,6 +27,9 @@ class MonitoringSnapshot:
     feature_drift: dict[str, dict[str, float | bool | None]] = field(
         default_factory=dict
     )
+    prediction_drift: dict[str, float | bool | None] = field(
+        default_factory=dict
+    )
 
 
 def collect_monitoring_snapshot(
@@ -36,6 +42,8 @@ def collect_monitoring_snapshot(
     quality_threshold: float = 0.60,
     feature_drift_threshold: float = 0.1,
     drift_share_threshold: float = 0.5,
+    reference_predictions: pd.Series | None = None,
+    production_predictions: pd.Series | None = None,
 ) -> MonitoringSnapshot:
     drift_result = detect_drift(
         reference_data=reference_data,
@@ -44,9 +52,25 @@ def collect_monitoring_snapshot(
         drift_share_threshold=drift_share_threshold,
     )
 
+    if reference_predictions is not None and production_predictions is not None:
+        prediction_drift = detect_prediction_drift(
+            reference_predictions,
+            production_predictions,
+        )
+    else:
+        prediction_drift = {
+            "drift_detected": False,
+            "drift_score": None,
+            "drift_threshold": 0.1,
+        }
+    combined_drift_detected = (
+        bool(drift_result["drift_detected"])
+        or bool(prediction_drift["drift_detected"])
+    )
+
     signals = build_reliability_signals(
         quality,
-        drift_detected=drift_result["drift_detected"],
+        drift_detected=combined_drift_detected,
         drifted_feature_count=drift_result["drifted_feature_count"],
         total_feature_count=drift_result["total_feature_count"],
         latency_ms=latency_ms,
@@ -62,6 +86,7 @@ def collect_monitoring_snapshot(
         drift_share_threshold=drift_result["drift_share_threshold"],
         feature_drift_threshold=drift_result["feature_drift_threshold"],
         feature_drift=drift_result["features"],
+        prediction_drift=prediction_drift,
     )
 
 

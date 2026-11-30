@@ -15,6 +15,8 @@ from ml_sentinel.monitoring.metrics import (
     PREDICTION_COUNT,
     PREDICTION_ERRORS,
     PREDICTION_LATENCY,
+    PREDICTION_DRIFT_DETECTED,
+    PREDICTION_DRIFT_SCORE,
     QUALITY_COUNT,
     RELIABILITY_ACTION,
 )
@@ -25,6 +27,8 @@ def test_prediction_metrics_are_registered():
     assert PREDICTION_LATENCY is not None
     assert PREDICTION_ERRORS is not None
     assert QUALITY_COUNT is not None
+    assert PREDICTION_DRIFT_SCORE is not None
+    assert PREDICTION_DRIFT_DETECTED is not None
 
 
 def test_reliability_metrics_are_registered():
@@ -85,3 +89,5 @@ def test_prometheus_registry_contains_reliability_metrics():
         "ml_sentinel_monitoring_last_evaluation_timestamp_seconds"
         in metric_names
     )
+    assert "ml_sentinel_prediction_drift_score" in metric_names
+    assert "ml_sentinel_prediction_drift_detected" in metric_names

@@ -121,6 +121,8 @@ def load_recent_predictions(
     incorrect = len(current_model) - correct
 
     return (
-        observations[FEATURE_COLUMNS],
+        observations[
+            [*FEATURE_COLUMNS, "prediction"]
+        ],
         QualitySnapshot(correct=correct, incorrect=incorrect),
     )

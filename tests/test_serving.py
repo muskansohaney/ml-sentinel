@@ -155,6 +155,7 @@ def test_monitoring_drift_requires_minimum_observations(
     assert data["monitoring_status"] == "insufficient_data"
     assert data["observation_count"] == 0
     assert data["policy_action"] is None
+    assert data["prediction_drift"]["drift_score"] is None
     metrics = client.get("/metrics").text
     assert "ml_sentinel_monitoring_observation_count 0.0" in metrics
     assert "ml_sentinel_monitoring_evaluated 0.0" in metrics
@@ -257,3 +258,5 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     assert "ml_sentinel_drift_detected 1.0" in metrics
     assert "ml_sentinel_drifted_feature_count" in metrics
     assert "ml_sentinel_model_quality 1.0" in metrics
+    assert "ml_sentinel_prediction_drift_score" in metrics
+    assert "ml_sentinel_prediction_drift_detected" in metrics

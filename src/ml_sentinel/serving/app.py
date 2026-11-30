@@ -25,6 +25,8 @@ from ml_sentinel.monitoring.metrics import (
     FEATURE_DRIFT_DETECTED,
     FEATURE_DRIFT_SCORE,
     MODEL_QUALITY,
+    PREDICTION_DRIFT_DETECTED,
+    PREDICTION_DRIFT_SCORE,
     MONITORING_DRIFT_SHARE,
     MONITORING_EVALUATED,
     MONITORING_EVALUATION_TIMESTAMP,
@@ -98,6 +100,7 @@ class DriftMonitoringResponse(BaseModel):
     model_quality: float | None
     policy_action: str | None
     features: dict[str, FeatureDriftResponse]
+    prediction_drift: dict[str, float | bool | None]
 
 
 def load_model():
@@ -154,6 +157,7 @@ def update_monitoring_metrics(
     evaluated: bool,
     model_quality: float | None,
     feature_drift: dict[str, dict[str, float | bool | None]] | None,
+    prediction_drift: dict[str, float | bool | None] | None,
 ) -> None:
     MONITORING_OBSERVATION_COUNT.set(observation_count)
     MONITORING_QUALITY_OBSERVATION_COUNT.set(quality_observation_count)
@@ -177,6 +181,17 @@ def update_monitoring_metrics(
             if drift_detected is None
             else 1 if drift_detected else 0
         )
+    prediction_result = prediction_drift or {}
+    prediction_score = prediction_result.get("drift_score")
+    prediction_detected = prediction_result.get("drift_detected")
+    PREDICTION_DRIFT_SCORE.set(
+        float("nan") if prediction_score is None else prediction_score
+    )
+    PREDICTION_DRIFT_DETECTED.set(
+        float("nan")
+        if prediction_detected is None
+        else 1 if prediction_detected else 0
+    )
 
 
 @app.get(
@@ -202,6 +217,7 @@ def monitoring_drift():
             evaluated=False,
             model_quality=quality.accuracy,
             feature_drift=None,
+            prediction_drift=None,
         )
         return DriftMonitoringResponse(
             monitoring_status="insufficient_data",
@@ -216,13 +232,26 @@ def monitoring_drift():
             model_quality=quality.accuracy,
             policy_action=None,
             features={},
+            prediction_drift={
+                "drift_detected": False,
+                "drift_score": None,
+                "drift_threshold": 0.1,
+            },
         )
 
     reference_data = pd.read_csv(REFERENCE_DATA_PATH)
+    production_predictions = production_data["prediction"] if "prediction" in production_data else None
+    production_features = production_data[FEATURE_COLUMNS]
+    reference_predictions = pd.Series(
+        MODEL.predict(reference_data[FEATURE_COLUMNS]),
+        dtype=int,
+    )
     snapshot = collect_monitoring_snapshot(
         reference_data,
-        production_data,
+        production_features,
         quality,
+        reference_predictions=reference_predictions,
+        production_predictions=production_predictions,
     )
     action = evaluate_policy(snapshot.signals)
     update_monitoring_metrics(
@@ -234,6 +263,7 @@ def monitoring_drift():
         evaluated=True,
         model_quality=snapshot.signals.model_quality,
         feature_drift=snapshot.feature_drift,
+        prediction_drift=snapshot.prediction_drift,
     )
 
     return DriftMonitoringResponse(
@@ -252,6 +282,7 @@ def monitoring_drift():
             name: FeatureDriftResponse(**details)
             for name, details in snapshot.feature_drift.items()
         },
+        prediction_drift=snapshot.prediction_drift,
     )
 
 
