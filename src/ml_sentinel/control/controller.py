@@ -7,6 +7,7 @@ from ml_sentinel.monitoring.audit import record_decision
 from ml_sentinel.monitoring.metrics import (
     DRIFT_DETECTED,
     DRIFTED_FEATURE_COUNT,
+    MODEL_HEALTH_SCORE,
     MODEL_LATENCY_MS,
     MODEL_QUALITY,
     RELIABILITY_ACTION,
@@ -62,6 +63,12 @@ class ReliabilityController:
             MODEL_LATENCY_MS.set(
                 signals.latency_ms
             )
+
+        MODEL_HEALTH_SCORE.set(
+            float("nan")
+            if signals.model_health_score is None
+            else signals.model_health_score
+        )
 
         action = evaluate_policy(signals)
 

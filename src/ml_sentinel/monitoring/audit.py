@@ -30,6 +30,7 @@ def record_decision(
             "total_feature_count": signals.total_feature_count,
             "latency_ms": signals.latency_ms,
             "model_quality": signals.model_quality,
+            "model_health_score": signals.model_health_score,
         },
     }
 

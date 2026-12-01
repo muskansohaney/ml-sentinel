@@ -216,3 +216,5 @@ Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
 
 Evaluated monitoring snapshots include a model health score from 0 to 1. The score combines labeled quality (40%), feature drift (20%), prediction drift (15%), and P95 latency (25%). Insufficient observations return no health score; the score is also exported as a Prometheus gauge and does not execute policy actions.
+
+Controller audit events record the health score used for each reliability decision, including `null` when it is unavailable.

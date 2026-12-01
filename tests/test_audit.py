@@ -14,6 +14,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
         drift_detected=True,
         drifted_feature_count=2,
         total_feature_count=4,
+        model_health_score=0.63,
     )
 
     result = ActionResult(
@@ -39,6 +40,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     assert event["signals"]["drift_detected"] is True
     assert event["signals"]["drifted_feature_count"] == 2
     assert event["signals"]["total_feature_count"] == 4
+    assert event["signals"]["model_health_score"] == 0.63
     assert "timestamp" in event
 
 
@@ -59,3 +61,4 @@ def test_record_decision_appends_events(tmp_path):
     lines = log_path.read_text().splitlines()
 
     assert len(lines) == 2
+    assert json.loads(lines[0])["signals"]["model_health_score"] is None
