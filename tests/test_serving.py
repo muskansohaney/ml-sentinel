@@ -158,6 +158,7 @@ def test_monitoring_drift_requires_minimum_observations(
     assert data["prediction_drift"]["drift_score"] is None
     assert data["average_latency_ms"] is None
     assert data["p95_latency_ms"] is None
+    assert data["model_health_score"] is None
     metrics = client.get("/metrics").text
     assert "ml_sentinel_monitoring_observation_count 0.0" in metrics
     assert "ml_sentinel_monitoring_evaluated 0.0" in metrics
@@ -231,6 +232,7 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     assert data["policy_action"] == "RETRAIN"
     assert data["average_latency_ms"] is not None
     assert data["p95_latency_ms"] is not None
+    assert data["model_health_score"] is not None
     assert set(data["features"]) == {
         "temperature",
         "pressure",

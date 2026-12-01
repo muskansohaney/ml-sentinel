@@ -767,6 +767,67 @@
       ],
       "title": "Prediction latency",
       "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "max": 1,
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "yellow",
+                "value": 0.6
+              },
+              {
+                "color": "green",
+                "value": 0.8
+              }
+            ]
+          },
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 12,
+        "x": 12,
+        "y": 31
+      },
+      "id": 13,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "expr": "ml_sentinel_model_health_score",
+          "instant": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Model health score",
+      "type": "stat"
     }
   ],
   "refresh": "15s",
@@ -787,6 +848,6 @@
   "timezone": "browser",
   "title": "ML Sentinel Reliability",
   "uid": "ml-sentinel-reliability",
-  "version": 4,
+  "version": 5,
   "weekStart": ""
 }

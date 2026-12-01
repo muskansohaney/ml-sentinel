@@ -33,6 +33,7 @@ from ml_sentinel.monitoring.metrics import (
     MONITORING_EVALUATION_TIMESTAMP,
     MONITORING_AVERAGE_LATENCY_MS,
     MONITORING_P95_LATENCY_MS,
+    MODEL_HEALTH_SCORE,
     MONITORING_OBSERVATION_COUNT,
     MONITORING_QUALITY_OBSERVATION_COUNT,
     PREDICTION_COUNT,
@@ -102,6 +103,7 @@ class DriftMonitoringResponse(BaseModel):
     drift_share_threshold: float
     feature_drift_threshold: float
     model_quality: float | None
+    model_health_score: float | None
     average_latency_ms: float | None
     p95_latency_ms: float | None
     policy_action: str | None
@@ -166,6 +168,7 @@ def update_monitoring_metrics(
     prediction_drift: dict[str, float | bool | None] | None,
     average_latency_ms: float | None,
     p95_latency_ms: float | None,
+    model_health_score: float | None,
 ) -> None:
     MONITORING_OBSERVATION_COUNT.set(observation_count)
     MONITORING_QUALITY_OBSERVATION_COUNT.set(quality_observation_count)
@@ -212,6 +215,11 @@ def update_monitoring_metrics(
     )
     if p95_latency_ms is not None:
         MODEL_LATENCY_MS.set(p95_latency_ms)
+    MODEL_HEALTH_SCORE.set(
+        float("nan")
+        if model_health_score is None
+        else model_health_score
+    )
 
 
 @app.get(
@@ -245,6 +253,7 @@ def monitoring_drift():
             prediction_drift=None,
             average_latency_ms=average_latency_ms,
             p95_latency_ms=p95_latency_ms,
+            model_health_score=None,
         )
         return DriftMonitoringResponse(
             monitoring_status="insufficient_data",
@@ -257,6 +266,7 @@ def monitoring_drift():
             drift_share_threshold=DRIFT_SHARE_THRESHOLD,
             feature_drift_threshold=FEATURE_DRIFT_THRESHOLD,
             model_quality=quality.accuracy,
+            model_health_score=None,
             average_latency_ms=average_latency_ms,
             p95_latency_ms=p95_latency_ms,
             policy_action=None,
@@ -296,6 +306,7 @@ def monitoring_drift():
         prediction_drift=snapshot.prediction_drift,
         average_latency_ms=average_latency_ms,
         p95_latency_ms=p95_latency_ms,
+        model_health_score=snapshot.model_health_score,
     )
 
     return DriftMonitoringResponse(
@@ -309,6 +320,7 @@ def monitoring_drift():
         drift_share_threshold=snapshot.drift_share_threshold,
         feature_drift_threshold=snapshot.feature_drift_threshold,
         model_quality=snapshot.signals.model_quality,
+        model_health_score=snapshot.model_health_score,
         average_latency_ms=average_latency_ms,
         p95_latency_ms=p95_latency_ms,
         policy_action=action.value,

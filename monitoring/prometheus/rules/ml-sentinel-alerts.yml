@@ -37,6 +37,18 @@ groups:
           summary: ML Sentinel P95 prediction latency is high
           description: P95 prediction latency exceeded the 500 ms policy threshold.
 
+      - alert: MLModelHealthDegraded
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_model_health_score < 0.6
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel model health score is degraded
+          description: The combined local model health score has remained below 0.6.
+
       - alert: MLModelQualityBelowThreshold
         expr: |
           ml_sentinel_monitoring_evaluated == 1

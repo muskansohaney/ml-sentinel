@@ -12,6 +12,7 @@ from ml_sentinel.drift.detector import (
 from ml_sentinel.monitoring.signals import (
     QualitySnapshot,
     build_reliability_signals,
+    calculate_model_health_score,
 )
 from ml_sentinel.policy.engine import ReliabilitySignals
 
@@ -30,6 +31,7 @@ class MonitoringSnapshot:
     prediction_drift: dict[str, float | bool | None] = field(
         default_factory=dict
     )
+    model_health_score: float | None = None
 
 
 def collect_monitoring_snapshot(
@@ -68,6 +70,17 @@ def collect_monitoring_snapshot(
         or bool(prediction_drift["drift_detected"])
     )
 
+    model_health_score = calculate_model_health_score(
+        model_quality=quality.accuracy,
+        feature_drift_share=drift_result["drift_share"],
+        prediction_drift_detected=bool(
+            prediction_drift["drift_detected"]
+        ),
+        latency_ms=latency_ms,
+        latency_threshold_ms=latency_threshold_ms,
+        evaluated=True,
+    )
+
     signals = build_reliability_signals(
         quality,
         drift_detected=combined_drift_detected,
@@ -76,6 +89,10 @@ def collect_monitoring_snapshot(
         latency_ms=latency_ms,
         latency_threshold_ms=latency_threshold_ms,
         quality_threshold=quality_threshold,
+        prediction_drift_detected=bool(
+            prediction_drift["drift_detected"]
+        ),
+        model_health_score=model_health_score,
     )
 
     return MonitoringSnapshot(
@@ -87,6 +104,7 @@ def collect_monitoring_snapshot(
         feature_drift_threshold=drift_result["feature_drift_threshold"],
         feature_drift=drift_result["features"],
         prediction_drift=prediction_drift,
+        model_health_score=model_health_score,
     )
 
 

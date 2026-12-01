@@ -1,6 +1,7 @@
 from ml_sentinel.monitoring.signals import (
     QualitySnapshot,
     build_reliability_signals,
+    calculate_model_health_score,
 )
 
 
@@ -81,3 +82,28 @@ def test_healthy_signals_keep_model():
     )
 
     assert evaluate_policy(signals) == PolicyAction.KEEP
+
+
+def test_model_health_score_is_none_when_not_evaluated():
+    score = calculate_model_health_score(
+        model_quality=0.9,
+        feature_drift_share=0.0,
+        prediction_drift_detected=False,
+        latency_ms=100.0,
+        evaluated=False,
+    )
+
+    assert score is None
+
+
+def test_model_health_score_reflects_quality_drift_and_latency():
+    score = calculate_model_health_score(
+        model_quality=0.8,
+        feature_drift_share=0.5,
+        prediction_drift_detected=True,
+        latency_ms=1000.0,
+        evaluated=True,
+    )
+
+    assert 0.0 <= score <= 1.0
+    assert score < 0.5

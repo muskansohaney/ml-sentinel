@@ -101,6 +101,11 @@ MONITORING_P95_LATENCY_MS = Gauge(
     "P95 latency of recent predictions for the current model.",
 )
 
+MODEL_HEALTH_SCORE = Gauge(
+    "ml_sentinel_model_health_score",
+    "Derived 0-1 local model health score.",
+)
+
 
 MODEL_QUALITY = Gauge(
     "ml_sentinel_model_quality",

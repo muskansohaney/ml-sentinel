@@ -26,6 +26,7 @@ class ReliabilitySignals:
 
     model_quality: float | None = None
     quality_threshold: float = 0.60
+    model_health_score: float | None = None
 
 
 def evaluate_policy(signals: ReliabilitySignals) -> PolicyAction:

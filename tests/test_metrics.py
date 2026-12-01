@@ -12,6 +12,7 @@ from ml_sentinel.monitoring.metrics import (
     MONITORING_EVALUATION_TIMESTAMP,
     MONITORING_AVERAGE_LATENCY_MS,
     MONITORING_P95_LATENCY_MS,
+    MODEL_HEALTH_SCORE,
     MONITORING_OBSERVATION_COUNT,
     MONITORING_QUALITY_OBSERVATION_COUNT,
     PREDICTION_COUNT,
@@ -48,6 +49,7 @@ def test_reliability_metrics_are_registered():
     assert MONITORING_EVALUATION_TIMESTAMP is not None
     assert MONITORING_AVERAGE_LATENCY_MS is not None
     assert MONITORING_P95_LATENCY_MS is not None
+    assert MODEL_HEALTH_SCORE is not None
 
 
 def test_reliability_metrics_can_record_values():
@@ -97,3 +99,4 @@ def test_prometheus_registry_contains_reliability_metrics():
     assert "ml_sentinel_prediction_drift_detected" in metric_names
     assert "ml_sentinel_monitoring_average_latency_ms" in metric_names
     assert "ml_sentinel_monitoring_p95_latency_ms" in metric_names
+    assert "ml_sentinel_model_health_score" in metric_names
