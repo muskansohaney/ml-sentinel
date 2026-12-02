@@ -26,12 +26,14 @@ def test_build_reliability_signals():
         drifted_feature_count=2,
         total_feature_count=4,
         latency_ms=120.0,
+        prediction_drift_detected=True,
     )
 
     assert signals.model_quality == 0.75
     assert signals.drift_detected is True
     assert signals.drifted_feature_count == 2
     assert signals.total_feature_count == 4
+    assert signals.prediction_drift_detected is True
     assert signals.latency_ms == 120.0
 
 

@@ -38,6 +38,7 @@ def build_reliability_signals(
 
     return ReliabilitySignals(
         drift_detected=drift_detected,
+        prediction_drift_detected=prediction_drift_detected,
         drifted_feature_count=drifted_feature_count,
         total_feature_count=total_feature_count,
         latency_ms=latency_ms,

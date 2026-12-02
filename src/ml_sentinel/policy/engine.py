@@ -18,6 +18,7 @@ class ReliabilitySignals:
     """Signals collected from the ML system."""
 
     drift_detected: bool = False
+    prediction_drift_detected: bool = False
     drifted_feature_count: int = 0
     total_feature_count: int = 0
 

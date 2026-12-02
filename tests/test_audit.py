@@ -12,6 +12,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
         model_quality=0.45,
         latency_ms=120.0,
         drift_detected=True,
+        prediction_drift_detected=True,
         drifted_feature_count=2,
         total_feature_count=4,
         model_health_score=0.63,
@@ -38,6 +39,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     assert event["status"] == "DRY_RUN"
     assert event["signals"]["model_quality"] == 0.45
     assert event["signals"]["drift_detected"] is True
+    assert event["signals"]["prediction_drift_detected"] is True
     assert event["signals"]["drifted_feature_count"] == 2
     assert event["signals"]["total_feature_count"] == 4
     assert event["signals"]["model_health_score"] == 0.63

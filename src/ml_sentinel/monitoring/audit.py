@@ -26,6 +26,7 @@ def record_decision(
         "message": result.message,
         "signals": {
             "drift_detected": signals.drift_detected,
+            "prediction_drift_detected": signals.prediction_drift_detected,
             "drifted_feature_count": signals.drifted_feature_count,
             "total_feature_count": signals.total_feature_count,
             "latency_ms": signals.latency_ms,

@@ -54,6 +54,7 @@ def test_collect_monitoring_snapshot_detects_drift():
     assert snapshot.signals.model_quality == 0.8
     assert snapshot.model_health_score is not None
     assert snapshot.prediction_drift["drift_detected"] is False
+    assert snapshot.signals.prediction_drift_detected is False
 
 
 def test_collect_monitoring_snapshot_combines_latency():
