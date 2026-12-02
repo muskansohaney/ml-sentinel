@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from ml_sentinel.drift.detector import (
+    PREDICTION_DRIFT_THRESHOLD,
     detect_drift,
     detect_prediction_drift,
 )
@@ -63,7 +64,7 @@ def collect_monitoring_snapshot(
         prediction_drift = {
             "drift_detected": False,
             "drift_score": None,
-            "drift_threshold": 0.1,
+            "drift_threshold": PREDICTION_DRIFT_THRESHOLD,
         }
     combined_drift_detected = (
         bool(drift_result["drift_detected"])
@@ -92,6 +93,8 @@ def collect_monitoring_snapshot(
         prediction_drift_detected=bool(
             prediction_drift["drift_detected"]
         ),
+        prediction_drift_score=prediction_drift["drift_score"],
+        prediction_drift_threshold=prediction_drift["drift_threshold"],
         model_health_score=model_health_score,
     )
 

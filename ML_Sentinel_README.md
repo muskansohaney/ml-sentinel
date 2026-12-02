@@ -171,7 +171,7 @@ DVC tracks the reference dataset and generated production datasets using local c
 
 `GET /monitoring/drift` compares the latest 1,000 locally stored prediction observations with the configured reference data after at least 30 observations have been collected. Labeled predictions from the current model version provide model-quality metrics. The endpoint reports average and P95 prediction latency and uses P95 against the 500 ms policy threshold. It also reports a 0-1 model health score combining quality, feature drift, prediction drift, and latency. It returns aggregate and per-feature drift, quality, health, and a policy recommendation; it does not execute promotion or rollback. `/metrics` exposes monitoring observation counts, drift share, evaluation status, latency, and health. Observations are stored in the ignored `logs/monitoring.sqlite3` database.
 
-Controller audit events include the health score associated with each decision; unavailable scores are stored as `null`. They also preserve whether prediction drift was detected separately from feature drift.
+Controller audit events include the health score associated with each decision; unavailable scores are stored as `null`. They also preserve whether prediction drift was detected separately from feature drift, plus its score and threshold.
 
 ## Project Philosophy
 

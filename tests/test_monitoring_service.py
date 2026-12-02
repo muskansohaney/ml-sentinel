@@ -55,6 +55,8 @@ def test_collect_monitoring_snapshot_detects_drift():
     assert snapshot.model_health_score is not None
     assert snapshot.prediction_drift["drift_detected"] is False
     assert snapshot.signals.prediction_drift_detected is False
+    assert snapshot.signals.prediction_drift_score is None
+    assert snapshot.signals.prediction_drift_threshold == snapshot.prediction_drift["drift_threshold"]
 
 
 def test_collect_monitoring_snapshot_combines_latency():
@@ -67,6 +69,32 @@ def test_collect_monitoring_snapshot_combines_latency():
 
     assert snapshot.signals.latency_ms == 750.0
     assert snapshot.signals.model_quality == 0.9
+
+
+def test_collect_monitoring_snapshot_preserves_prediction_drift_details(
+    monkeypatch,
+):
+    prediction_drift = {
+        "drift_detected": True,
+        "drift_score": 0.24,
+        "drift_threshold": 0.1,
+    }
+    monkeypatch.setattr(
+        "ml_sentinel.monitoring.service.detect_prediction_drift",
+        lambda reference, production: prediction_drift,
+    )
+
+    snapshot = collect_monitoring_snapshot(
+        make_reference_data(),
+        make_reference_data(),
+        QualitySnapshot(correct=9, incorrect=1),
+        reference_predictions=pd.Series([0, 0, 1]),
+        production_predictions=pd.Series([1, 1, 0]),
+    )
+
+    assert snapshot.signals.prediction_drift_detected is True
+    assert snapshot.signals.prediction_drift_score == 0.24
+    assert snapshot.signals.prediction_drift_threshold == 0.1
 
 
 def test_drift_causes_retrain_decision():

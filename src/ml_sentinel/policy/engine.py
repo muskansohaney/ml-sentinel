@@ -19,6 +19,8 @@ class ReliabilitySignals:
 
     drift_detected: bool = False
     prediction_drift_detected: bool = False
+    prediction_drift_score: float | None = None
+    prediction_drift_threshold: float | None = None
     drifted_feature_count: int = 0
     total_feature_count: int = 0
 
