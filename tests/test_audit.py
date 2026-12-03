@@ -10,7 +10,9 @@ def test_record_decision_creates_jsonl_event(tmp_path):
 
     signals = ReliabilitySignals(
         model_quality=0.45,
+        quality_threshold=0.55,
         latency_ms=120.0,
+        latency_threshold_ms=250.0,
         drift_detected=True,
         prediction_drift_detected=True,
         prediction_drift_score=0.24,
@@ -47,6 +49,9 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     assert event["action"] == "RETRAIN"
     assert event["status"] == "DRY_RUN"
     assert event["signals"]["model_quality"] == 0.45
+    assert event["signals"]["quality_threshold"] == 0.55
+    assert event["signals"]["latency_ms"] == 120.0
+    assert event["signals"]["latency_threshold_ms"] == 250.0
     assert event["signals"]["drift_detected"] is True
     assert event["signals"]["prediction_drift_detected"] is True
     assert event["signals"]["prediction_drift_score"] == 0.24
@@ -81,4 +86,7 @@ def test_record_decision_appends_events(tmp_path):
     lines = log_path.read_text().splitlines()
 
     assert len(lines) == 2
-    assert json.loads(lines[0])["signals"]["model_health_score"] is None
+    event_signals = json.loads(lines[0])["signals"]
+    assert event_signals["model_health_score"] is None
+    assert event_signals["quality_threshold"] == 0.60
+    assert event_signals["latency_threshold_ms"] == 500.0

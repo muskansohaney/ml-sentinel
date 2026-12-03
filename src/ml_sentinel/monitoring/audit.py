@@ -33,7 +33,9 @@ def record_decision(
             "total_feature_count": signals.total_feature_count,
             "feature_drift": signals.feature_drift,
             "latency_ms": signals.latency_ms,
+            "latency_threshold_ms": signals.latency_threshold_ms,
             "model_quality": signals.model_quality,
+            "quality_threshold": signals.quality_threshold,
             "model_health_score": signals.model_health_score,
         },
     }
