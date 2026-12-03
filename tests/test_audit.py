@@ -17,6 +17,13 @@ def test_record_decision_creates_jsonl_event(tmp_path):
         prediction_drift_threshold=0.1,
         drifted_feature_count=2,
         total_feature_count=4,
+        feature_drift={
+            "temperature": {
+                "drift_score": 0.3,
+                "drift_detected": True,
+                "drift_threshold": 0.1,
+            }
+        },
         model_health_score=0.63,
     )
 
@@ -46,6 +53,13 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     assert event["signals"]["prediction_drift_threshold"] == 0.1
     assert event["signals"]["drifted_feature_count"] == 2
     assert event["signals"]["total_feature_count"] == 4
+    assert event["signals"]["feature_drift"] == {
+        "temperature": {
+            "drift_score": 0.3,
+            "drift_detected": True,
+            "drift_threshold": 0.1,
+        }
+    }
     assert event["signals"]["model_health_score"] == 0.63
     assert "timestamp" in event
 

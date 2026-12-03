@@ -34,6 +34,7 @@ def build_reliability_signals(
     prediction_drift_detected: bool = False,
     prediction_drift_score: float | None = None,
     prediction_drift_threshold: float | None = None,
+    feature_drift: dict[str, dict[str, float | bool | None]] | None = None,
     model_health_score: float | None = None,
 ) -> ReliabilitySignals:
     """Convert monitoring observations into policy signals."""
@@ -45,6 +46,7 @@ def build_reliability_signals(
         prediction_drift_threshold=prediction_drift_threshold,
         drifted_feature_count=drifted_feature_count,
         total_feature_count=total_feature_count,
+        feature_drift=feature_drift,
         latency_ms=latency_ms,
         latency_threshold_ms=latency_threshold_ms,
         model_quality=quality.accuracy,

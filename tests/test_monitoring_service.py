@@ -56,7 +56,11 @@ def test_collect_monitoring_snapshot_detects_drift():
     assert snapshot.prediction_drift["drift_detected"] is False
     assert snapshot.signals.prediction_drift_detected is False
     assert snapshot.signals.prediction_drift_score is None
-    assert snapshot.signals.prediction_drift_threshold == snapshot.prediction_drift["drift_threshold"]
+    assert (
+        snapshot.signals.prediction_drift_threshold
+        == snapshot.prediction_drift["drift_threshold"]
+    )
+    assert snapshot.signals.feature_drift == snapshot.feature_drift
 
 
 def test_collect_monitoring_snapshot_combines_latency():

@@ -31,6 +31,7 @@ def record_decision(
             "prediction_drift_threshold": signals.prediction_drift_threshold,
             "drifted_feature_count": signals.drifted_feature_count,
             "total_feature_count": signals.total_feature_count,
+            "feature_drift": signals.feature_drift,
             "latency_ms": signals.latency_ms,
             "model_quality": signals.model_quality,
             "model_health_score": signals.model_health_score,

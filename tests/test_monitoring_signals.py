@@ -19,6 +19,13 @@ def test_quality_snapshot_without_predictions_returns_none():
 
 def test_build_reliability_signals():
     quality = QualitySnapshot(correct=75, incorrect=25)
+    feature_drift = {
+        "temperature": {
+            "drift_score": 0.3,
+            "drift_detected": True,
+            "drift_threshold": 0.1,
+        }
+    }
 
     signals = build_reliability_signals(
         quality,
@@ -29,6 +36,7 @@ def test_build_reliability_signals():
         prediction_drift_detected=True,
         prediction_drift_score=0.24,
         prediction_drift_threshold=0.1,
+        feature_drift=feature_drift,
     )
 
     assert signals.model_quality == 0.75
@@ -38,6 +46,7 @@ def test_build_reliability_signals():
     assert signals.prediction_drift_detected is True
     assert signals.prediction_drift_score == 0.24
     assert signals.prediction_drift_threshold == 0.1
+    assert signals.feature_drift == feature_drift
     assert signals.latency_ms == 120.0
 
 
