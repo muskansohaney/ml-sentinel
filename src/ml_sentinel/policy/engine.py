@@ -33,6 +33,8 @@ class ReliabilitySignals:
 
     model_quality: float | None = None
     quality_threshold: float = 0.60
+    quality_correct_count: int = 0
+    quality_incorrect_count: int = 0
     model_health_score: float | None = None
 
 

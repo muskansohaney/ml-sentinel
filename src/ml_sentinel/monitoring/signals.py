@@ -57,6 +57,8 @@ def build_reliability_signals(
         latency_threshold_ms=latency_threshold_ms,
         model_quality=quality.accuracy,
         quality_threshold=quality_threshold,
+        quality_correct_count=quality.correct,
+        quality_incorrect_count=quality.incorrect,
         model_health_score=model_health_score,
     )
 

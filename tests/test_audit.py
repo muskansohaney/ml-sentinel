@@ -11,6 +11,8 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     signals = ReliabilitySignals(
         model_quality=0.45,
         quality_threshold=0.55,
+        quality_correct_count=45,
+        quality_incorrect_count=55,
         latency_ms=120.0,
         latency_threshold_ms=250.0,
         drift_detected=True,
@@ -53,6 +55,8 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     assert event["status"] == "DRY_RUN"
     assert event["signals"]["model_quality"] == 0.45
     assert event["signals"]["quality_threshold"] == 0.55
+    assert event["signals"]["quality_correct_count"] == 45
+    assert event["signals"]["quality_incorrect_count"] == 55
     assert event["signals"]["latency_ms"] == 120.0
     assert event["signals"]["latency_threshold_ms"] == 250.0
     assert event["signals"]["drift_detected"] is True

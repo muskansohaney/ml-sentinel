@@ -39,6 +39,8 @@ def record_decision(
             "latency_threshold_ms": signals.latency_threshold_ms,
             "model_quality": signals.model_quality,
             "quality_threshold": signals.quality_threshold,
+            "quality_correct_count": signals.quality_correct_count,
+            "quality_incorrect_count": signals.quality_incorrect_count,
             "model_health_score": signals.model_health_score,
         },
     }

@@ -43,6 +43,8 @@ def test_build_reliability_signals():
     )
 
     assert signals.model_quality == 0.75
+    assert signals.quality_correct_count == 75
+    assert signals.quality_incorrect_count == 25
     assert signals.drift_detected is True
     assert signals.drifted_feature_count == 2
     assert signals.total_feature_count == 4
