@@ -61,6 +61,15 @@ def test_collect_monitoring_snapshot_detects_drift():
         == snapshot.prediction_drift["drift_threshold"]
     )
     assert snapshot.signals.feature_drift == snapshot.feature_drift
+    assert snapshot.signals.feature_drift_share == snapshot.drift_share
+    assert (
+        snapshot.signals.feature_drift_threshold
+        == snapshot.feature_drift_threshold
+    )
+    assert (
+        snapshot.signals.drift_share_threshold
+        == snapshot.drift_share_threshold
+    )
 
 
 def test_collect_monitoring_snapshot_combines_latency():

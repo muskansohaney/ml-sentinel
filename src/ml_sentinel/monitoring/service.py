@@ -95,6 +95,9 @@ def collect_monitoring_snapshot(
         ),
         prediction_drift_score=prediction_drift["drift_score"],
         prediction_drift_threshold=prediction_drift["drift_threshold"],
+        feature_drift_share=drift_result["drift_share"],
+        feature_drift_threshold=drift_result["feature_drift_threshold"],
+        drift_share_threshold=drift_result["drift_share_threshold"],
         feature_drift=drift_result["features"],
         model_health_score=model_health_score,
     )

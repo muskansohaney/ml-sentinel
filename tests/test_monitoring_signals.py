@@ -36,6 +36,9 @@ def test_build_reliability_signals():
         prediction_drift_detected=True,
         prediction_drift_score=0.24,
         prediction_drift_threshold=0.1,
+        feature_drift_share=0.5,
+        feature_drift_threshold=0.15,
+        drift_share_threshold=0.75,
         feature_drift=feature_drift,
     )
 
@@ -46,6 +49,9 @@ def test_build_reliability_signals():
     assert signals.prediction_drift_detected is True
     assert signals.prediction_drift_score == 0.24
     assert signals.prediction_drift_threshold == 0.1
+    assert signals.feature_drift_share == 0.5
+    assert signals.feature_drift_threshold == 0.15
+    assert signals.drift_share_threshold == 0.75
     assert signals.feature_drift == feature_drift
     assert signals.latency_ms == 120.0
 

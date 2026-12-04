@@ -23,6 +23,9 @@ class ReliabilitySignals:
     prediction_drift_threshold: float | None = None
     drifted_feature_count: int = 0
     total_feature_count: int = 0
+    feature_drift_share: float = 0.0
+    feature_drift_threshold: float = 0.1
+    drift_share_threshold: float = 0.5
     feature_drift: dict[str, dict[str, float | bool | None]] | None = None
 
     latency_ms: float | None = None
