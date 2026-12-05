@@ -173,6 +173,8 @@ DVC tracks the reference dataset and generated production datasets using local c
 
 Controller audit events include the health score associated with each decision; unavailable scores are stored as `null`. They include a policy reason code that explains which threshold or signal selected the action. Events also preserve whether prediction drift was detected separately from feature drift, plus its score and threshold. Feature-drift entries include the aggregate drift share and thresholds, as well as each feature's score and detection status. Quality entries include correct and incorrect labeled prediction counts with the observed value and policy threshold; latency entries include the observed value and threshold.
 
+`BLOCK_DEPLOYMENT` returns a local `BLOCKED` result when not in dry-run mode; it does not contact or stop an external deployment system. A deployment-platform adapter remains future work.
+
 ## Project Philosophy
 
 This project follows one principle:

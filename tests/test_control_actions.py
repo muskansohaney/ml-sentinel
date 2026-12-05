@@ -52,6 +52,17 @@ def test_block_deployment_action_is_dry_run_by_default():
     assert result.status == "DRY_RUN"
 
 
+def test_block_deployment_rejects_locally_when_not_in_dry_run():
+    executor = ActionExecutor(dry_run=False)
+
+    result = executor.execute(PolicyAction.BLOCK_DEPLOYMENT)
+
+    assert result.action == PolicyAction.BLOCK_DEPLOYMENT
+    assert result.status == "BLOCKED"
+    assert result.details == {"scope": "local_control_plane"}
+    assert "No external deployment system was contacted." in result.message
+
+
 def test_retrain_completes_when_not_dry_run(tmp_path, monkeypatch):
     training_data = tmp_path / "training.csv"
     training_data.write_text("dummy")

@@ -189,6 +189,10 @@ class ActionExecutor:
 
         return ActionResult(
             action=PolicyAction.BLOCK_DEPLOYMENT,
-            status="NOT_IMPLEMENTED",
-            message="Deployment blocking is not implemented yet.",
+            status="BLOCKED",
+            message=(
+                "Deployment request rejected by ML Sentinel. "
+                "No external deployment system was contacted."
+            ),
+            details={"scope": "local_control_plane"},
         )
