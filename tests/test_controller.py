@@ -103,6 +103,7 @@ def test_controller_records_audit_event(tmp_path):
     )
 
     assert decision.action == PolicyAction.RETRAIN
+    assert decision.policy_reason == "model_quality_below_threshold"
     assert audit_log.exists()
 
     content = audit_log.read_text()
@@ -110,6 +111,7 @@ def test_controller_records_audit_event(tmp_path):
     assert '"action": "RETRAIN"' in content
     assert '"status": "TEST"' in content
     assert '"model_quality": 0.4' in content
+    assert '"policy_reason": "model_quality_below_threshold"' in content
 def test_controller_accepts_monitoring_snapshot(tmp_path):
     audit_log = tmp_path / "decisions.jsonl"
 

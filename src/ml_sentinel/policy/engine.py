@@ -39,33 +39,40 @@ class ReliabilitySignals:
 
 
 def evaluate_policy(signals: ReliabilitySignals) -> PolicyAction:
-    """
-    Convert reliability signals into a policy decision.
+    """Return the action selected for the supplied reliability signals."""
 
-    Decision priority:
-        1. Severe latency -> ROLLBACK
-        2. Poor model quality -> RETRAIN
-        3. Significant data drift -> RETRAIN
-        4. Otherwise -> KEEP
-    """
+    action, _ = evaluate_policy_with_reason(signals)
+    return action
 
-    # Severe serving degradation.
+
+def evaluate_policy_with_reason(
+    signals: ReliabilitySignals,
+) -> tuple[PolicyAction, str]:
+    """Return the policy action and a stable reason code."""
+
     if (
         signals.latency_ms is not None
         and signals.latency_ms > signals.latency_threshold_ms
     ):
-        return PolicyAction.ROLLBACK
+        return PolicyAction.ROLLBACK, "latency_above_threshold"
 
-    # Model quality has degraded below the acceptable threshold.
     if (
         signals.model_quality is not None
         and signals.model_quality < signals.quality_threshold
     ):
-        return PolicyAction.RETRAIN
+        return PolicyAction.RETRAIN, "model_quality_below_threshold"
 
-    # Data distribution has changed significantly.
     if signals.drift_detected:
-        return PolicyAction.RETRAIN
+        feature_drift_detected = (
+            signals.feature_drift_share >= signals.drift_share_threshold
+        )
+        if (
+            signals.prediction_drift_detected
+            and feature_drift_detected
+        ):
+            return PolicyAction.RETRAIN, "feature_and_prediction_drift_detected"
+        if signals.prediction_drift_detected:
+            return PolicyAction.RETRAIN, "prediction_drift_detected"
+        return PolicyAction.RETRAIN, "feature_drift_detected"
 
-    return PolicyAction.KEEP
-
+    return PolicyAction.KEEP, "no_reliability_threshold_breached"

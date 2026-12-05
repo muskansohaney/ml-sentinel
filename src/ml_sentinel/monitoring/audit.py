@@ -13,6 +13,8 @@ def record_decision(
     action: PolicyAction,
     result: ActionResult,
     log_path: str | Path = "logs/decisions.jsonl",
+    *,
+    policy_reason: str | None = None,
 ) -> None:
     """Record a reliability decision as a JSON Lines event."""
 
@@ -22,6 +24,7 @@ def record_decision(
     event = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "action": action.value,
+        "policy_reason": policy_reason,
         "status": result.status,
         "message": result.message,
         "signals": {

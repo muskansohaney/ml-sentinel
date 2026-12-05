@@ -16,7 +16,7 @@ from ml_sentinel.monitoring.service import MonitoringSnapshot
 from ml_sentinel.policy.engine import (
     ReliabilitySignals,
     PolicyAction,
-    evaluate_policy,
+    evaluate_policy_with_reason,
 )
 
 
@@ -26,6 +26,7 @@ class ControlDecision:
 
     action: PolicyAction
     result: ActionResult
+    policy_reason: str
 
 
 class ReliabilityController:
@@ -70,7 +71,7 @@ class ReliabilityController:
             else signals.model_health_score
         )
 
-        action = evaluate_policy(signals)
+        action, policy_reason = evaluate_policy_with_reason(signals)
 
         # Reset action gauges so only the latest action is active.
         for policy_action in PolicyAction:
@@ -89,11 +90,13 @@ class ReliabilityController:
             action,
             result,
             self.audit_log_path,
+            policy_reason=policy_reason,
         )
 
         return ControlDecision(
             action=action,
             result=result,
+            policy_reason=policy_reason,
         )
 
     def monitor_and_act(

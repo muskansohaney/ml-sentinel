@@ -2,6 +2,7 @@ from ml_sentinel.policy.engine import (
     PolicyAction,
     ReliabilitySignals,
     evaluate_policy,
+    evaluate_policy_with_reason,
 )
 
 
@@ -68,6 +69,67 @@ def test_policy_prioritizes_rollback_over_retraining():
     action = evaluate_policy(signals)
 
     assert action == PolicyAction.ROLLBACK
+
+
+def test_policy_reason_identifies_latency_quality_and_drift_triggers():
+    cases = (
+        (
+            ReliabilitySignals(latency_ms=600.0),
+            PolicyAction.ROLLBACK,
+            "latency_above_threshold",
+        ),
+        (
+            ReliabilitySignals(model_quality=0.4),
+            PolicyAction.RETRAIN,
+            "model_quality_below_threshold",
+        ),
+        (
+            ReliabilitySignals(drift_detected=True, drifted_feature_count=2),
+            PolicyAction.RETRAIN,
+            "feature_drift_detected",
+        ),
+        (
+            ReliabilitySignals(
+                drift_detected=True,
+                prediction_drift_detected=True,
+            ),
+            PolicyAction.RETRAIN,
+            "prediction_drift_detected",
+        ),
+        (
+            ReliabilitySignals(
+                drift_detected=True,
+                prediction_drift_detected=True,
+                drifted_feature_count=2,
+                feature_drift_share=0.5,
+                drift_share_threshold=0.5,
+            ),
+            PolicyAction.RETRAIN,
+            "feature_and_prediction_drift_detected",
+        ),
+        (
+            ReliabilitySignals(
+                drift_detected=True,
+                prediction_drift_detected=True,
+                drifted_feature_count=1,
+                feature_drift_share=0.25,
+                drift_share_threshold=0.5,
+            ),
+            PolicyAction.RETRAIN,
+            "prediction_drift_detected",
+        ),
+        (
+            ReliabilitySignals(),
+            PolicyAction.KEEP,
+            "no_reliability_threshold_breached",
+        ),
+    )
+
+    for signals, expected_action, expected_reason in cases:
+        assert evaluate_policy_with_reason(signals) == (
+            expected_action,
+            expected_reason,
+        )
 
 from datetime import datetime, timezone
 

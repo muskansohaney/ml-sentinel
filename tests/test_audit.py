@@ -45,6 +45,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
         PolicyAction.RETRAIN,
         result,
         log_path,
+        policy_reason="model_quality_below_threshold",
     )
 
     assert log_path.exists()
@@ -52,6 +53,7 @@ def test_record_decision_creates_jsonl_event(tmp_path):
     event = json.loads(log_path.read_text())
 
     assert event["action"] == "RETRAIN"
+    assert event["policy_reason"] == "model_quality_below_threshold"
     assert event["status"] == "DRY_RUN"
     assert event["signals"]["model_quality"] == 0.45
     assert event["signals"]["quality_threshold"] == 0.55

@@ -52,7 +52,7 @@ from ml_sentinel.monitoring.service import (
     collect_monitoring_snapshot,
 )
 from ml_sentinel.monitoring.signals import QualitySnapshot
-from ml_sentinel.policy.engine import evaluate_policy
+from ml_sentinel.policy.engine import evaluate_policy_with_reason
 from ml_sentinel.registry.model_registry import MODEL_NAME
 
 
@@ -107,6 +107,7 @@ class DriftMonitoringResponse(BaseModel):
     average_latency_ms: float | None
     p95_latency_ms: float | None
     policy_action: str | None
+    policy_reason: str | None
     features: dict[str, FeatureDriftResponse]
     prediction_drift: dict[str, float | bool | None]
 
@@ -270,6 +271,7 @@ def monitoring_drift():
             average_latency_ms=average_latency_ms,
             p95_latency_ms=p95_latency_ms,
             policy_action=None,
+            policy_reason=None,
             features={},
             prediction_drift={
                 "drift_detected": False,
@@ -293,7 +295,7 @@ def monitoring_drift():
         reference_predictions=reference_predictions,
         production_predictions=production_predictions,
     )
-    action = evaluate_policy(snapshot.signals)
+    action, policy_reason = evaluate_policy_with_reason(snapshot.signals)
     update_monitoring_metrics(
         observation_count=len(production_data),
         quality_observation_count=quality_observation_count,
@@ -324,6 +326,7 @@ def monitoring_drift():
         average_latency_ms=average_latency_ms,
         p95_latency_ms=p95_latency_ms,
         policy_action=action.value,
+        policy_reason=policy_reason,
         features={
             name: FeatureDriftResponse(**details)
             for name, details in snapshot.feature_drift.items()

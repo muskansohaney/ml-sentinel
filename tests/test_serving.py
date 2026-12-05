@@ -155,6 +155,7 @@ def test_monitoring_drift_requires_minimum_observations(
     assert data["monitoring_status"] == "insufficient_data"
     assert data["observation_count"] == 0
     assert data["policy_action"] is None
+    assert data["policy_reason"] is None
     assert data["prediction_drift"]["drift_score"] is None
     assert data["average_latency_ms"] is None
     assert data["p95_latency_ms"] is None
@@ -230,6 +231,10 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     assert data["model_quality"] is not None
     assert data["model_quality"] == 1.0
     assert data["policy_action"] == "RETRAIN"
+    assert data["policy_reason"] in {
+        "feature_drift_detected",
+        "feature_and_prediction_drift_detected",
+    }
     assert data["average_latency_ms"] is not None
     assert data["p95_latency_ms"] is not None
     assert data["model_health_score"] is not None
