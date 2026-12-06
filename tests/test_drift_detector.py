@@ -70,6 +70,28 @@ def test_drifted_data_is_detected():
     assert result["drifted_feature_count"] >= 2
 
 
+def test_missing_production_values_are_reported_as_feature_drift():
+    reference = generate_data(
+        n_samples=1000,
+        scenario=DataScenario.NORMAL,
+        seed=42,
+    )
+    production = generate_data(
+        n_samples=1000,
+        scenario=DataScenario.NORMAL,
+        seed=43,
+    )
+    production.loc[:100, "temperature"] = float("nan")
+
+    result = detect_drift(reference, production)
+
+    assert result["features"]["temperature"]["drift_detected"] is True
+    assert result["drifted_feature_count"] >= 1
+    assert result["drift_detected"] is (
+        result["drift_share"] >= result["drift_share_threshold"]
+    )
+
+
 def test_drift_result_contains_all_features():
     start_time = datetime(
         2026,

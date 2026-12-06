@@ -91,6 +91,8 @@ The platform will intentionally introduce failures such as:
 
 The objective is to test whether the platform can detect and respond to these situations.
 
+The local chaos runner currently sends synthetic drift, spike, shift, and corruption scenarios through monitoring and the dry-run control loop. Actions follow configured policy thresholds; for example, corruption limited to one feature can remain below the aggregate drift threshold. It can also supply a latency signal to exercise rollback policy. These tests do not alter live traffic or invoke real deployment actions.
+
 ## Architecture
 
 ```text

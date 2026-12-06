@@ -150,6 +150,7 @@ def detect_drift(
         }
 
     drifted_columns = 0
+    missing_value_columns: set[str] = set()
 
     # Mark individual features using Evidently's drift score.
     #
@@ -163,6 +164,9 @@ def detect_drift(
                 "drift_detected": False,
                 "drift_threshold": feature_drift_threshold,
             }
+        if production[column].isna().any():
+            missing_value_columns.add(column)
+            feature_drift[column]["drift_detected"] = True
 
     for metric in results.get("metrics", []):
         metric_name = metric.get("metric_name", "")
@@ -171,6 +175,8 @@ def detect_drift(
             if isinstance(value, dict):
                 drifted_columns = int(value.get("count", 0))
             break
+
+    drifted_columns = max(drifted_columns, len(missing_value_columns))
 
     drift_detected = (
         drifted_columns / len(FEATURE_COLUMNS)
