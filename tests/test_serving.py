@@ -6,6 +6,10 @@ from fastapi.testclient import TestClient
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
 
+from ml_sentinel.data.generator import DataScenario, generate_data
+from ml_sentinel.data.schema import FEATURE_COLUMNS
+from ml_sentinel.models.train import train_and_register
+
 
 def feature_gauge_values(metrics_text, metric_name):
     prefix = f"{metric_name}{{feature="
@@ -19,6 +23,17 @@ def feature_gauge_values(metrics_text, metric_name):
             )[0]
             values[feature] = float(value)
     return values
+
+
+@pytest.fixture
+def local_mlflow_tracking_uri(tmp_path):
+    previous_tracking_uri = mlflow.get_tracking_uri()
+    tracking_uri = f"sqlite:///{tmp_path / 'acceptance-mlflow.db'}"
+    mlflow.set_tracking_uri(tracking_uri)
+    try:
+        yield tracking_uri
+    finally:
+        mlflow.set_tracking_uri(previous_tracking_uri)
 
 
 @pytest.fixture(scope="module")
@@ -271,3 +286,85 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     assert "ml_sentinel_model_quality 1.0" in metrics
     assert "ml_sentinel_prediction_drift_score" in metrics
     assert "ml_sentinel_prediction_drift_detected" in metrics
+
+
+def test_local_mlflow_train_register_serve_monitor_flow(
+    client,
+    tmp_path,
+    monkeypatch,
+    local_mlflow_tracking_uri,
+):
+    import ml_sentinel.serving.app as app_module
+
+    training_data = generate_data(
+        n_samples=250,
+        scenario=DataScenario.NORMAL,
+        seed=42,
+    )
+    training_path = tmp_path / "training.csv"
+    training_data.to_csv(training_path, index=False)
+    training_result = train_and_register(
+        data_path=training_path,
+        output_path=tmp_path / "model.joblib",
+        tracking_uri=local_mlflow_tracking_uri,
+    )
+
+    registry_client = mlflow.MlflowClient()
+    registry_client.set_registered_model_alias(
+        name=training_result["model_name"],
+        alias="production",
+        version=training_result["model_version"],
+    )
+    model = mlflow.sklearn.load_model(
+        f"models:/{training_result['model_name']}@production"
+    )
+
+    reference_data = generate_data(
+        n_samples=500,
+        scenario=DataScenario.NORMAL,
+        seed=43,
+    )
+    reference_path = tmp_path / "reference.csv"
+    reference_data[FEATURE_COLUMNS].to_csv(reference_path, index=False)
+    monitoring_path = tmp_path / "monitoring.sqlite3"
+
+    monkeypatch.setattr(app_module, "MODEL", model)
+    monkeypatch.setattr(
+        app_module,
+        "MODEL_VERSION",
+        training_result["model_version"],
+    )
+    monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
+    monkeypatch.setattr(
+        app_module,
+        "MONITORING_DB_PATH",
+        monitoring_path,
+    )
+
+    for row in reference_data.iloc[:30].itertuples(index=False):
+        response = client.post(
+            "/predict",
+            json={
+                "temperature": row.temperature,
+                "pressure": row.pressure,
+                "vibration": row.vibration,
+                "load": row.load,
+                "actual_target": int(row.target),
+            },
+        )
+        assert response.status_code == 200
+
+    monitoring_response = client.get("/monitoring/drift")
+    assert monitoring_response.status_code == 200
+    monitoring = monitoring_response.json()
+
+    assert monitoring["monitoring_status"] == "evaluated"
+    assert monitoring["observation_count"] == 30
+    assert monitoring["quality_observation_count"] == 30
+    assert monitoring["model_quality"] is not None
+    assert monitoring["model_health_score"] is not None
+    assert monitoring["policy_action"] in {
+        "KEEP",
+        "RETRAIN",
+        "ROLLBACK",
+    }

@@ -194,6 +194,8 @@ pytest -q
 docker build --tag ml-sentinel:local .
 ```
 
+The test suite includes a local MLflow acceptance path that trains and registers a model in a temporary SQLite store, serves predictions, and evaluates monitoring. It does not access AWS or promote a model outside its isolated test registry.
+
 `requirements.txt` contains runtime dependencies; `requirements-dev.txt` adds test dependencies. The serving container expects a reachable MLflow tracking store with a model assigned to the `production` alias. Configure `MLFLOW_TRACKING_URI` for that store when running the image; building the image does not provision or modify a model registry.
 
 The local drift report is available from `GET /monitoring/drift`. Successful predictions are recorded in an ignored local SQLite database. The report compares the latest 1,000 observations (after at least 30 are collected) with the configured reference data; labeled predictions from the current model version provide model-quality metrics. The response includes a stable policy reason code when evaluation is available. The Prometheus `/metrics` endpoint exports observation counts, drift share, and evaluation status. Reporting does not execute promotion or rollback.

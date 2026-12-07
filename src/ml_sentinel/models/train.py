@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from ml_sentinel.registry.model_registry import MODEL_NAME
 def train_and_register(
     data_path: str | Path,
     output_path: str | Path = "models/model.joblib",
+    tracking_uri: str | None = None,
 ) -> dict[str, Any]:
     """
     Train, evaluate, save, and register an ML Sentinel model.
@@ -53,7 +55,10 @@ def train_and_register(
 
     print("[3/6] Starting MLflow run...", flush=True)
 
-    mlflow.set_tracking_uri("sqlite:///mlflow.db")
+    mlflow.set_tracking_uri(
+        tracking_uri
+        or os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow.db")
+    )
     mlflow.set_experiment("ml-sentinel")
 
     with mlflow.start_run() as run:
