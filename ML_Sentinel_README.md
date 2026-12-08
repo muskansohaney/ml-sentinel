@@ -93,7 +93,9 @@ The objective is to test whether the platform can detect and respond to these si
 
 The local chaos runner currently sends synthetic drift, spike, shift, and corruption scenarios through monitoring and the dry-run control loop. Actions follow configured policy thresholds; for example, corruption limited to one feature can remain below the aggregate drift threshold. It can also supply a latency signal to exercise rollback policy.
 
-A concept-drift scenario keeps the baseline feature distribution but inverts the feature-target relationship, so feature drift detection does not flag it. When a fitted model is passed to the chaos runner, it scores the scenario labels on rows with complete features and supplies the resulting quality signal, which triggers retraining when accuracy falls below the policy threshold. These tests do not alter live traffic or invoke real deployment actions.
+A concept-drift scenario keeps the baseline feature distribution but inverts the feature-target relationship, so feature drift detection does not flag it. When a fitted model is passed to the chaos runner, it scores the scenario labels on rows with complete features and supplies the resulting quality signal, which triggers retraining when accuracy falls below the policy threshold.
+
+A training-serving skew scenario reports temperature in Fahrenheit while the target still follows the Celsius value. One skewed feature stays below the aggregate drift threshold, so without a model the policy keeps the current model; with a model, the quality drop triggers retraining. The policy cannot yet distinguish skew from genuine data change, so it selects retraining even though the fix belongs in the serving pipeline. These tests do not alter live traffic or invoke real deployment actions.
 
 ## Architecture
 

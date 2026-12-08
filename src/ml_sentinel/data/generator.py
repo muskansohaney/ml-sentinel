@@ -16,6 +16,7 @@ class DataScenario(str, Enum):
     SHIFT = "shift"
     CORRUPTION = "corruption"
     CONCEPT_DRIFT = "concept_drift"
+    TRAINING_SERVING_SKEW = "training_serving_skew"
 
 
 def generate_data(
@@ -124,6 +125,11 @@ def generate_data(
     probability = 1 / (1 + np.exp(-(risk_score - 0.5)))
 
     target = rng.binomial(1, probability)
+
+    if scenario == DataScenario.TRAINING_SERVING_SKEW:
+        # The target follows the true Celsius value, but the serving
+        # pipeline reports temperature in Fahrenheit.
+        temperature = temperature * 9 / 5 + 32
 
     return pd.DataFrame(
         {

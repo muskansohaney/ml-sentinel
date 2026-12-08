@@ -230,3 +230,38 @@ def test_score_chaos_quality_skips_incomplete_rows():
 
     assert quality.correct == 1
     assert quality.incorrect == 1
+
+
+def test_training_serving_skew_policy_outcomes():
+    # The policy cannot yet diagnose skew: without labels it keeps the
+    # model, and with labels it retrains, although the fix belongs in
+    # the serving pipeline.
+    from ml_sentinel.models.training import build_model
+
+    training = generate_data(
+        n_samples=2000,
+        scenario=DataScenario.NORMAL,
+        seed=10,
+    )
+    features = ["temperature", "pressure", "vibration", "load"]
+    model = build_model().fit(training[features], training["target"])
+
+    without_model = run_chaos_scenario(
+        reference_data=training[features],
+        scenario=DataScenario.TRAINING_SERVING_SKEW,
+        n_samples=1000,
+        seed=42,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+    with_model = run_chaos_scenario(
+        reference_data=training[features],
+        scenario=DataScenario.TRAINING_SERVING_SKEW,
+        n_samples=1000,
+        seed=42,
+        model=model,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+
+    assert without_model.action == PolicyAction.KEEP
+    assert with_model.action == PolicyAction.RETRAIN
+    assert with_model.policy_reason == "model_quality_below_threshold"

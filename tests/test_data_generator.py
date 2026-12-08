@@ -161,3 +161,22 @@ def test_concept_drift_keeps_features_but_changes_target():
         concept[feature_columns],
     )
     assert not normal["target"].equals(concept["target"])
+
+
+def test_training_serving_skew_reports_temperature_in_fahrenheit():
+    normal = generate_data(n_samples=500, seed=7)
+    skewed = generate_data(
+        n_samples=500,
+        scenario=DataScenario.TRAINING_SERVING_SKEW,
+        seed=7,
+    )
+
+    pd.testing.assert_series_equal(
+        skewed["temperature"],
+        normal["temperature"] * 9 / 5 + 32,
+    )
+    unchanged_columns = ["pressure", "vibration", "load", "target"]
+    pd.testing.assert_frame_equal(
+        normal[unchanged_columns],
+        skewed[unchanged_columns],
+    )
