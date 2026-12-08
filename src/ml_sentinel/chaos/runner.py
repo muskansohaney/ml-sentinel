@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
@@ -11,6 +12,7 @@ from ml_sentinel.control.controller import (
     ReliabilityController,
 )
 from ml_sentinel.data.generator import DataScenario, generate_data
+from ml_sentinel.data.schema import TARGET_COLUMN
 from ml_sentinel.monitoring.service import MonitoringSnapshot
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.monitoring.service import collect_monitoring_snapshot
@@ -91,8 +93,13 @@ def run_chaos_scenario(
     quality: QualitySnapshot | None = None,
     latency_ms: float | None = None,
     controller: ReliabilityController | None = None,
+    model: Any | None = None,
 ) -> ControlDecision:
-    """Run one synthetic failure scenario through monitoring and control."""
+    """Run one synthetic failure scenario through monitoring and control.
+
+    When ``model`` is supplied and ``quality`` is not, prediction quality
+    is measured by scoring the model against the scenario's labels.
+    """
 
     chaos = inject_chaos_scenario(
         scenario,
@@ -103,7 +110,16 @@ def run_chaos_scenario(
         [column for column in reference_data.columns if column != "target"]
     ]
 
-    monitoring_quality = quality or QualitySnapshot()
+    if quality is not None:
+        monitoring_quality = quality
+    elif model is not None:
+        monitoring_quality = score_chaos_quality(
+            model,
+            production_features,
+            chaos.data[TARGET_COLUMN],
+        )
+    else:
+        monitoring_quality = QualitySnapshot()
 
     snapshot = collect_monitoring_snapshot(
         reference_data=reference_data,
@@ -115,3 +131,23 @@ def run_chaos_scenario(
     reliability_controller = controller or ReliabilityController()
 
     return reliability_controller.monitor_and_act(snapshot)
+
+
+def score_chaos_quality(
+    model: Any,
+    features: pd.DataFrame,
+    target: pd.Series,
+) -> QualitySnapshot:
+    """Count correct predictions on rows with complete feature values."""
+
+    complete_rows = features.notna().all(axis=1)
+    if not complete_rows.any():
+        return QualitySnapshot()
+
+    predictions = model.predict(features[complete_rows])
+    correct = int((predictions == target[complete_rows].to_numpy()).sum())
+
+    return QualitySnapshot(
+        correct=correct,
+        incorrect=int(complete_rows.sum()) - correct,
+    )

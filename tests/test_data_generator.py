@@ -5,6 +5,7 @@ from ml_sentinel.data.generator import (
 )
 
 from datetime import datetime, timezone
+import pandas as pd
 
 
 def test_generator_returns_expected_rows():
@@ -145,3 +146,18 @@ def test_save_data_creates_parent_directory(tmp_path):
     )
 
     assert output_path.exists()
+
+def test_concept_drift_keeps_features_but_changes_target():
+    normal = generate_data(n_samples=500, seed=7)
+    concept = generate_data(
+        n_samples=500,
+        scenario=DataScenario.CONCEPT_DRIFT,
+        seed=7,
+    )
+
+    feature_columns = ["temperature", "pressure", "vibration", "load"]
+    pd.testing.assert_frame_equal(
+        normal[feature_columns],
+        concept[feature_columns],
+    )
+    assert not normal["target"].equals(concept["target"])

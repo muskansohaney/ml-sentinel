@@ -171,3 +171,62 @@ def test_latency_scenario_signal_triggers_rollback():
     )
 
     assert decision.action == PolicyAction.ROLLBACK
+
+
+def test_concept_drift_is_detected_through_model_quality():
+    from ml_sentinel.models.training import build_model
+
+    training = generate_data(
+        n_samples=2000,
+        scenario=DataScenario.NORMAL,
+        seed=10,
+    )
+    features = ["temperature", "pressure", "vibration", "load"]
+    model = build_model().fit(training[features], training["target"])
+    reference = training[features]
+
+    decision = run_chaos_scenario(
+        reference_data=reference,
+        scenario=DataScenario.CONCEPT_DRIFT,
+        n_samples=1000,
+        seed=42,
+        model=model,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+
+    assert decision.action == PolicyAction.RETRAIN
+    assert decision.policy_reason == "model_quality_below_threshold"
+
+
+def test_concept_drift_is_not_visible_to_feature_drift():
+    reference = generate_data(
+        n_samples=1000,
+        scenario=DataScenario.NORMAL,
+        seed=10,
+    ).drop(columns=["timestamp", "target"])
+
+    decision = run_chaos_scenario(
+        reference_data=reference,
+        scenario=DataScenario.CONCEPT_DRIFT,
+        n_samples=1000,
+        seed=42,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+
+    assert decision.action == PolicyAction.KEEP
+
+
+def test_score_chaos_quality_skips_incomplete_rows():
+    from ml_sentinel.chaos.runner import score_chaos_quality
+
+    class ConstantModel:
+        def predict(self, features):
+            return [1] * len(features)
+
+    features = pd.DataFrame({"a": [1.0, None, 3.0], "b": [1.0, 2.0, 3.0]})
+    target = pd.Series([1, 1, 0])
+
+    quality = score_chaos_quality(ConstantModel(), features, target)
+
+    assert quality.correct == 1
+    assert quality.incorrect == 1

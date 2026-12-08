@@ -15,6 +15,7 @@ class DataScenario(str, Enum):
     SPIKE = "spike"
     SHIFT = "shift"
     CORRUPTION = "corruption"
+    CONCEPT_DRIFT = "concept_drift"
 
 
 def generate_data(
@@ -114,6 +115,11 @@ def generate_data(
         + 3.0 * (vibration - 0.5)
         + 0.015 * (load - 50)
     )
+
+    if scenario == DataScenario.CONCEPT_DRIFT:
+        # Keep the baseline feature distribution but invert the
+        # relationship between features and the target.
+        risk_score = -risk_score
 
     probability = 1 / (1 + np.exp(-(risk_score - 0.5)))
 
