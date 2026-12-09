@@ -181,3 +181,42 @@ def test_prediction_drift_rejects_empty_data():
             pd.Series(dtype=int),
             pd.Series([0, 1]),
         )
+
+
+def _single_feature_shift(n_samples):
+    reference = generate_data(n_samples=n_samples, seed=10)
+    production = generate_data(n_samples=n_samples, seed=10)
+    production["temperature"] = production["temperature"] + 25
+    return reference, production
+
+
+def test_p_value_feature_drift_flags_the_shifted_feature():
+    # References of at most 1000 rows use a K-S test, which reports
+    # p-values where lower values indicate drift.
+    reference, production = _single_feature_shift(500)
+
+    result = detect_drift(reference, production)
+    features = result["features"]
+
+    assert features["temperature"]["drift_detected"] is True
+    assert features["temperature"]["drift_score"] > 0.95
+    assert features["temperature"]["drift_threshold"] == pytest.approx(0.95)
+    for name in ("pressure", "vibration", "load"):
+        assert features[name]["drift_detected"] is False
+        assert features[name]["drift_score"] < features[name]["drift_threshold"]
+    assert result["drifted_feature_count"] == 1
+
+
+def test_distance_feature_drift_flags_the_shifted_feature():
+    # Larger references use a distance score, where higher values
+    # indicate drift.
+    reference, production = _single_feature_shift(2000)
+
+    result = detect_drift(reference, production)
+    features = result["features"]
+
+    assert features["temperature"]["drift_detected"] is True
+    assert features["temperature"]["drift_threshold"] == 0.1
+    for name in ("pressure", "vibration", "load"):
+        assert features[name]["drift_detected"] is False
+    assert result["drifted_feature_count"] == 1

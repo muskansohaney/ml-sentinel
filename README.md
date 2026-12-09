@@ -167,7 +167,7 @@ An optional logistic-regression tuning helper searches regularization strength a
 
 SHAP explanations are available for the fitted logistic-regression pipeline. Attributions are additive on the model's log-odds scale and do not alter predictions or model registry state.
 
-Drift monitoring uses Evidently data-drift reports. A feature drift score of 0.1 or greater is reported as drifted, and the dataset is considered drifted when at least 50% of monitored features are drifted. Monitoring snapshots include both the aggregate drift status and per-feature scores and thresholds.
+Drift monitoring uses Evidently data-drift reports. Evidently compares each feature with a statistical test or a distance score. For distance scores, used with larger reference datasets, a score of 0.1 or greater is reported as drifted. Statistical tests, used with reference datasets of up to 1,000 rows, return p-values; ML Sentinel reports one minus the p-value as the drift score, and a feature is drifted when its p-value is at most 0.05 (a score of at least 0.95). Higher scores always indicate more drift. The dataset is considered drifted when at least 50% of monitored features are drifted. Monitoring snapshots include both the aggregate drift status and per-feature scores and thresholds.
 
 ## Local Data Versioning
 

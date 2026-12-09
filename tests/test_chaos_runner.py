@@ -265,3 +265,29 @@ def test_training_serving_skew_policy_outcomes():
     assert without_model.action == PolicyAction.KEEP
     assert with_model.action == PolicyAction.RETRAIN
     assert with_model.policy_reason == "model_quality_below_threshold"
+
+
+def test_training_serving_skew_drifts_the_skewed_feature():
+    from ml_sentinel.monitoring.service import collect_monitoring_snapshot
+    from ml_sentinel.monitoring.signals import QualitySnapshot
+
+    reference = generate_data(
+        n_samples=1000,
+        scenario=DataScenario.NORMAL,
+        seed=10,
+    ).drop(columns=["timestamp", "target"])
+    skewed = inject_chaos_scenario(
+        DataScenario.TRAINING_SERVING_SKEW,
+        n_samples=1000,
+        seed=42,
+    ).data[reference.columns]
+
+    snapshot = collect_monitoring_snapshot(
+        reference_data=reference,
+        production_data=skewed,
+        quality=QualitySnapshot(),
+    )
+
+    assert snapshot.feature_drift["temperature"]["drift_detected"] is True
+    assert snapshot.feature_drift["load"]["drift_detected"] is False
+    assert snapshot.feature_drift["pressure"]["drift_detected"] is False

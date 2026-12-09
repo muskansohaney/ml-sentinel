@@ -142,11 +142,25 @@ def detect_drift(
         if column not in FEATURE_COLUMNS:
             continue
 
-        drift_score = float(value)
+        raw_score = float(value)
+        method = str(config.get("method", metric_name)).lower()
+
+        if "p_value" in method or "p-value" in method:
+            # Statistical tests report a p-value, where lower values
+            # indicate drift. Invert it so higher scores mean more drift.
+            p_value_threshold = float(config.get("threshold", 0.05))
+            drift_score = 1.0 - raw_score
+            column_threshold = 1.0 - p_value_threshold
+            detected = raw_score <= p_value_threshold
+        else:
+            drift_score = raw_score
+            column_threshold = feature_drift_threshold
+            detected = drift_score >= feature_drift_threshold
+
         feature_drift[column] = {
             "drift_score": drift_score,
-            "drift_detected": drift_score >= feature_drift_threshold,
-            "drift_threshold": feature_drift_threshold,
+            "drift_detected": detected,
+            "drift_threshold": column_threshold,
         }
 
     drifted_columns = 0
