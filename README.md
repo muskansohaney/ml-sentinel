@@ -95,7 +95,7 @@ The local chaos runner currently sends synthetic drift, spike, shift, and corrup
 
 A concept-drift scenario keeps the baseline feature distribution but inverts the feature-target relationship, so feature drift detection does not flag it. When a fitted model is passed to the chaos runner, it scores the scenario labels on rows with complete features and supplies the resulting quality signal, which triggers retraining when accuracy falls below the policy threshold.
 
-A training-serving skew scenario reports temperature in Fahrenheit while the target still follows the Celsius value. One skewed feature stays below the aggregate drift threshold, so without a model the policy keeps the current model; with a model, the quality drop triggers retraining. The policy cannot yet distinguish skew from genuine data change, so it selects retraining even though the fix belongs in the serving pipeline. These tests do not alter live traffic or invoke real deployment actions.
+A training-serving skew scenario reports temperature in Fahrenheit while the target still follows the Celsius value. One skewed feature stays below the aggregate drift threshold, so without a model the policy keeps the current model. With a model, the policy sees degraded quality alongside drift in fewer features than the aggregate drift threshold and blocks deployment with the reason `suspected_training_serving_skew` instead of retraining, because retraining on skewed inputs would hide a pipeline fault. Degraded quality with no feature drift (concept drift) or with drift in most features still triggers retraining. This is a heuristic: a genuine change in a single feature can produce the same pattern. These tests do not alter live traffic or invoke real deployment actions.
 
 ## Architecture
 

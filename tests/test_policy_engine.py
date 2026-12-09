@@ -1,3 +1,5 @@
+import pytest
+
 from ml_sentinel.policy.engine import (
     PolicyAction,
     ReliabilitySignals,
@@ -210,3 +212,53 @@ def test_normal_data_keeps_current_model():
 
     assert drift_result["drift_detected"] is False
     assert action == PolicyAction.KEEP
+
+@pytest.mark.parametrize(
+    ("drifted_feature_count", "expected_action", "expected_reason"),
+    [
+        (0, PolicyAction.RETRAIN, "model_quality_below_threshold"),
+        (1, PolicyAction.BLOCK_DEPLOYMENT, "suspected_training_serving_skew"),
+        (2, PolicyAction.RETRAIN, "model_quality_below_threshold"),
+        (4, PolicyAction.RETRAIN, "model_quality_below_threshold"),
+    ],
+)
+def test_low_quality_with_isolated_feature_drift_suggests_skew(
+    drifted_feature_count,
+    expected_action,
+    expected_reason,
+):
+    signals = ReliabilitySignals(
+        model_quality=0.40,
+        drift_detected=drifted_feature_count >= 2,
+        drifted_feature_count=drifted_feature_count,
+        total_feature_count=4,
+    )
+
+    assert evaluate_policy_with_reason(signals) == (
+        expected_action,
+        expected_reason,
+    )
+
+
+def test_isolated_feature_drift_without_quality_drop_keeps_model():
+    signals = ReliabilitySignals(
+        model_quality=0.80,
+        drifted_feature_count=1,
+        total_feature_count=4,
+    )
+
+    assert evaluate_policy_with_reason(signals) == (
+        PolicyAction.KEEP,
+        "no_reliability_threshold_breached",
+    )
+
+
+def test_latency_rollback_takes_priority_over_suspected_skew():
+    signals = ReliabilitySignals(
+        model_quality=0.40,
+        drifted_feature_count=1,
+        total_feature_count=4,
+        latency_ms=800.0,
+    )
+
+    assert evaluate_policy(signals) == PolicyAction.ROLLBACK

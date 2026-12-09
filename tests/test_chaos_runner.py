@@ -233,9 +233,9 @@ def test_score_chaos_quality_skips_incomplete_rows():
 
 
 def test_training_serving_skew_policy_outcomes():
-    # The policy cannot yet diagnose skew: without labels it keeps the
-    # model, and with labels it retrains, although the fix belongs in
-    # the serving pipeline.
+    # Without labels, one skewed feature stays below the aggregate drift
+    # threshold. With labels, degraded quality plus isolated feature drift
+    # is treated as suspected skew instead of a retraining trigger.
     from ml_sentinel.models.training import build_model
 
     training = generate_data(
@@ -263,8 +263,8 @@ def test_training_serving_skew_policy_outcomes():
     )
 
     assert without_model.action == PolicyAction.KEEP
-    assert with_model.action == PolicyAction.RETRAIN
-    assert with_model.policy_reason == "model_quality_below_threshold"
+    assert with_model.action == PolicyAction.BLOCK_DEPLOYMENT
+    assert with_model.policy_reason == "suspected_training_serving_skew"
 
 
 def test_training_serving_skew_drifts_the_skewed_feature():

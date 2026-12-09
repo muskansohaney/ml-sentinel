@@ -60,6 +60,11 @@ def evaluate_policy_with_reason(
         signals.model_quality is not None
         and signals.model_quality < signals.quality_threshold
     ):
+        if _suggests_training_serving_skew(signals):
+            return (
+                PolicyAction.BLOCK_DEPLOYMENT,
+                "suspected_training_serving_skew",
+            )
         return PolicyAction.RETRAIN, "model_quality_below_threshold"
 
     if signals.drift_detected:
@@ -76,3 +81,19 @@ def evaluate_policy_with_reason(
         return PolicyAction.RETRAIN, "feature_drift_detected"
 
     return PolicyAction.KEEP, "no_reliability_threshold_breached"
+
+
+def _suggests_training_serving_skew(signals: ReliabilitySignals) -> bool:
+    """Return whether degraded quality coincides with isolated feature drift.
+
+    A pipeline fault usually affects a few features, while genuine
+    population change tends to move most of them. Retraining on skewed
+    inputs would hide the fault, so this pattern is treated as suspected
+    skew. A real change in a single feature can produce the same pattern.
+    """
+
+    if signals.total_feature_count <= 0 or signals.drifted_feature_count <= 0:
+        return False
+
+    drifted_share = signals.drifted_feature_count / signals.total_feature_count
+    return drifted_share < signals.drift_share_threshold
