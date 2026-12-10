@@ -95,6 +95,7 @@ def run_chaos_scenario(
     latency_ms: float | None = None,
     controller: ReliabilityController | None = None,
     model: Any | None = None,
+    model_age_days: float | None = None,
 ) -> ControlDecision:
     """Run one synthetic failure scenario through monitoring and control.
 
@@ -107,7 +108,61 @@ def run_chaos_scenario(
         n_samples=n_samples,
         seed=seed,
     )
-    production_features = chaos.data[
+
+    return _run_control_loop(
+        reference_data,
+        chaos.data,
+        quality=quality,
+        latency_ms=latency_ms,
+        controller=controller,
+        model=model,
+        model_age_days=model_age_days,
+    )
+
+
+def run_stale_model_chaos(
+    reference_data: pd.DataFrame,
+    *,
+    model_age_days: float,
+    max_model_age_days: float = 30.0,
+    n_samples: int = 1000,
+    seed: int | None = None,
+    quality: QualitySnapshot | None = None,
+    controller: ReliabilityController | None = None,
+    model: Any | None = None,
+) -> ControlDecision:
+    """Send healthy traffic through the control loop with an aged model."""
+
+    traffic = generate_data(
+        n_samples=n_samples,
+        scenario=DataScenario.NORMAL,
+        seed=seed,
+        start_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+    return _run_control_loop(
+        reference_data,
+        traffic,
+        quality=quality,
+        controller=controller,
+        model=model,
+        model_age_days=model_age_days,
+        max_model_age_days=max_model_age_days,
+    )
+
+
+def _run_control_loop(
+    reference_data: pd.DataFrame,
+    data: pd.DataFrame,
+    *,
+    quality: QualitySnapshot | None = None,
+    latency_ms: float | None = None,
+    controller: ReliabilityController | None = None,
+    model: Any | None = None,
+    model_age_days: float | None = None,
+    max_model_age_days: float = 30.0,
+) -> ControlDecision:
+    production_features = data[
         [column for column in reference_data.columns if column != "target"]
     ]
 
@@ -117,7 +172,7 @@ def run_chaos_scenario(
         monitoring_quality = score_chaos_quality(
             model,
             production_features,
-            chaos.data[TARGET_COLUMN],
+            data[TARGET_COLUMN],
         )
     else:
         monitoring_quality = QualitySnapshot()
@@ -127,6 +182,8 @@ def run_chaos_scenario(
         production_data=production_features,
         quality=monitoring_quality,
         latency_ms=latency_ms,
+        model_age_days=model_age_days,
+        max_model_age_days=max_model_age_days,
     )
 
     reliability_controller = controller or ReliabilityController()

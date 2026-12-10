@@ -37,6 +37,9 @@ class ReliabilitySignals:
     quality_incorrect_count: int = 0
     model_health_score: float | None = None
 
+    model_age_days: float | None = None
+    max_model_age_days: float = 30.0
+
 
 def evaluate_policy(signals: ReliabilitySignals) -> PolicyAction:
     """Return the action selected for the supplied reliability signals."""
@@ -79,6 +82,12 @@ def evaluate_policy_with_reason(
         if signals.prediction_drift_detected:
             return PolicyAction.RETRAIN, "prediction_drift_detected"
         return PolicyAction.RETRAIN, "feature_drift_detected"
+
+    if (
+        signals.model_age_days is not None
+        and signals.model_age_days > signals.max_model_age_days
+    ):
+        return PolicyAction.RETRAIN, "model_age_above_threshold"
 
     return PolicyAction.KEEP, "no_reliability_threshold_breached"
 

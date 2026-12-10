@@ -332,3 +332,30 @@ def test_canary_chaos_promotes_healthy_candidate_within_tolerance():
 
     assert result.decision == "PROMOTE"
 
+
+
+def test_stale_model_chaos_triggers_retraining_on_healthy_traffic():
+    from ml_sentinel.chaos.runner import run_stale_model_chaos
+
+    reference = generate_data(
+        n_samples=1000,
+        scenario=DataScenario.NORMAL,
+        seed=10,
+    ).drop(columns=["timestamp", "target"])
+
+    stale = run_stale_model_chaos(
+        reference,
+        model_age_days=45.0,
+        seed=42,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+    fresh = run_stale_model_chaos(
+        reference,
+        model_age_days=5.0,
+        seed=42,
+        controller=ReliabilityController(executor=FakeExecutor()),
+    )
+
+    assert stale.action == PolicyAction.RETRAIN
+    assert stale.policy_reason == "model_age_above_threshold"
+    assert fresh.action == PolicyAction.KEEP

@@ -102,3 +102,24 @@ def test_record_decision_appends_events(tmp_path):
     assert event_signals["model_health_score"] is None
     assert event_signals["quality_threshold"] == 0.60
     assert event_signals["latency_threshold_ms"] == 500.0
+
+
+def test_record_decision_includes_model_age(tmp_path):
+    log_path = tmp_path / "decisions.jsonl"
+
+    record_decision(
+        ReliabilitySignals(model_age_days=45.0, max_model_age_days=30.0),
+        PolicyAction.RETRAIN,
+        ActionResult(
+            action=PolicyAction.RETRAIN,
+            status="DRY_RUN",
+            message="Retraining workflow would be started.",
+        ),
+        log_path,
+        policy_reason="model_age_above_threshold",
+    )
+
+    event = json.loads(log_path.read_text().splitlines()[0])
+
+    assert event["signals"]["model_age_days"] == 45.0
+    assert event["signals"]["max_model_age_days"] == 30.0

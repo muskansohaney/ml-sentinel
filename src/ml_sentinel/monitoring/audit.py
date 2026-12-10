@@ -45,6 +45,8 @@ def record_decision(
             "quality_correct_count": signals.quality_correct_count,
             "quality_incorrect_count": signals.quality_incorrect_count,
             "model_health_score": signals.model_health_score,
+            "model_age_days": signals.model_age_days,
+            "max_model_age_days": signals.max_model_age_days,
         },
     }
 

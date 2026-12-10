@@ -262,3 +262,43 @@ def test_latency_rollback_takes_priority_over_suspected_skew():
     )
 
     assert evaluate_policy(signals) == PolicyAction.ROLLBACK
+
+
+@pytest.mark.parametrize(
+    ("model_age_days", "expected_action", "expected_reason"),
+    [
+        (None, PolicyAction.KEEP, "no_reliability_threshold_breached"),
+        (30.0, PolicyAction.KEEP, "no_reliability_threshold_breached"),
+        (45.0, PolicyAction.RETRAIN, "model_age_above_threshold"),
+    ],
+)
+def test_model_age_above_threshold_triggers_retraining(
+    model_age_days,
+    expected_action,
+    expected_reason,
+):
+    signals = ReliabilitySignals(model_age_days=model_age_days)
+
+    assert evaluate_policy_with_reason(signals) == (
+        expected_action,
+        expected_reason,
+    )
+
+
+def test_model_age_threshold_is_configurable():
+    signals = ReliabilitySignals(model_age_days=10.0, max_model_age_days=7.0)
+
+    assert evaluate_policy_with_reason(signals) == (
+        PolicyAction.RETRAIN,
+        "model_age_above_threshold",
+    )
+
+
+def test_other_signals_take_priority_over_model_age():
+    stale_and_slow = ReliabilitySignals(model_age_days=90.0, latency_ms=800.0)
+    stale_and_poor = ReliabilitySignals(model_age_days=90.0, model_quality=0.4)
+
+    assert evaluate_policy(stale_and_slow) == PolicyAction.ROLLBACK
+    assert evaluate_policy_with_reason(stale_and_poor)[1] == (
+        "model_quality_below_threshold"
+    )

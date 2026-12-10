@@ -47,6 +47,8 @@ def collect_monitoring_snapshot(
     drift_share_threshold: float = 0.5,
     reference_predictions: pd.Series | None = None,
     production_predictions: pd.Series | None = None,
+    model_age_days: float | None = None,
+    max_model_age_days: float = 30.0,
 ) -> MonitoringSnapshot:
     drift_result = detect_drift(
         reference_data=reference_data,
@@ -100,6 +102,8 @@ def collect_monitoring_snapshot(
         drift_share_threshold=drift_result["drift_share_threshold"],
         feature_drift=drift_result["features"],
         model_health_score=model_health_score,
+        model_age_days=model_age_days,
+        max_model_age_days=max_model_age_days,
     )
 
     return MonitoringSnapshot(

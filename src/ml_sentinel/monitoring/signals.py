@@ -39,6 +39,8 @@ def build_reliability_signals(
     drift_share_threshold: float = 0.5,
     feature_drift: dict[str, dict[str, float | bool | None]] | None = None,
     model_health_score: float | None = None,
+    model_age_days: float | None = None,
+    max_model_age_days: float = 30.0,
 ) -> ReliabilitySignals:
     """Convert monitoring observations into policy signals."""
 
@@ -60,6 +62,8 @@ def build_reliability_signals(
         quality_correct_count=quality.correct,
         quality_incorrect_count=quality.incorrect,
         model_health_score=model_health_score,
+        model_age_days=model_age_days,
+        max_model_age_days=max_model_age_days,
     )
 
 
