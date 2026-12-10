@@ -291,3 +291,44 @@ def test_training_serving_skew_drifts_the_skewed_feature():
     assert snapshot.feature_drift["temperature"]["drift_detected"] is True
     assert snapshot.feature_drift["load"]["drift_detected"] is False
     assert snapshot.feature_drift["pressure"]["drift_detected"] is False
+
+
+def _train_production_model(seed):
+    from ml_sentinel.models.training import build_model
+
+    training = generate_data(n_samples=2000, seed=seed)
+    features = ["temperature", "pressure", "vibration", "load"]
+    return training, build_model().fit(training[features], training["target"])
+
+
+def test_canary_chaos_blocks_bad_candidate():
+    from ml_sentinel.chaos.runner import build_bad_candidate, run_canary_chaos
+
+    training, production_model = _train_production_model(10)
+
+    result = run_canary_chaos(
+        production_model,
+        build_bad_candidate(training),
+        seed=42,
+    )
+
+    assert result.decision == "BLOCK"
+    assert result.candidate_metric < result.baseline_metric
+    assert result.candidate_version == "chaos-candidate"
+
+
+def test_canary_chaos_promotes_healthy_candidate_within_tolerance():
+    from ml_sentinel.chaos.runner import run_canary_chaos
+
+    _, production_model = _train_production_model(10)
+    _, healthy_candidate = _train_production_model(11)
+
+    result = run_canary_chaos(
+        production_model,
+        healthy_candidate,
+        seed=42,
+        threshold=0.02,
+    )
+
+    assert result.decision == "PROMOTE"
+

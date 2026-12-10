@@ -7,12 +7,13 @@ from typing import Any
 
 import pandas as pd
 
+from ml_sentinel.control.canary import CanaryResult, evaluate_canary
 from ml_sentinel.control.controller import (
     ControlDecision,
     ReliabilityController,
 )
 from ml_sentinel.data.generator import DataScenario, generate_data
-from ml_sentinel.data.schema import TARGET_COLUMN
+from ml_sentinel.data.schema import FEATURE_COLUMNS, TARGET_COLUMN
 from ml_sentinel.monitoring.service import MonitoringSnapshot
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.monitoring.service import collect_monitoring_snapshot
@@ -150,4 +151,53 @@ def score_chaos_quality(
     return QualitySnapshot(
         correct=correct,
         incorrect=int(complete_rows.sum()) - correct,
+    )
+
+
+def build_bad_candidate(training_data: pd.DataFrame) -> Any:
+    """Train a deliberately broken candidate on inverted labels."""
+
+    from ml_sentinel.models.training import build_model
+
+    return build_model().fit(
+        training_data[FEATURE_COLUMNS],
+        1 - training_data[TARGET_COLUMN],
+    )
+
+
+def run_canary_chaos(
+    production_model: Any,
+    candidate_model: Any,
+    *,
+    candidate_version: str = "chaos-candidate",
+    n_samples: int = 1000,
+    seed: int | None = None,
+    threshold: float = 0.0,
+) -> CanaryResult:
+    """Compare two models on the same labeled synthetic traffic.
+
+    Both models are scored on normal production data and their accuracies
+    are passed to canary evaluation. No model is registered or promoted.
+    """
+
+    traffic = generate_data(
+        n_samples=n_samples,
+        scenario=DataScenario.NORMAL,
+        seed=seed,
+        start_time=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    features = traffic[FEATURE_COLUMNS]
+    target = traffic[TARGET_COLUMN]
+
+    candidate_quality = score_chaos_quality(candidate_model, features, target)
+    baseline_quality = score_chaos_quality(production_model, features, target)
+
+    if candidate_quality.accuracy is None or baseline_quality.accuracy is None:
+        raise ValueError("Canary chaos requires scorable traffic.")
+
+    return evaluate_canary(
+        candidate_version=candidate_version,
+        candidate_metric=candidate_quality.accuracy,
+        baseline_metric=baseline_quality.accuracy,
+        threshold=threshold,
     )
