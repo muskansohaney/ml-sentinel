@@ -530,10 +530,6 @@
               {
                 "color": "green",
                 "value": null
-              },
-              {
-                "color": "red",
-                "value": 0.1
               }
             ]
           }
@@ -565,8 +561,9 @@
           "refId": "A"
         }
       ],
-      "title": "Per-feature drift scores (threshold 0.1)",
-      "type": "timeseries"
+      "title": "Per-feature drift scores",
+      "type": "timeseries",
+      "description": "Higher scores indicate more drift. The detection threshold depends on the comparison method: 0.1 for distance scores (reference data over 1,000 rows) and 0.95 for statistical tests, which report one minus the p-value. See Per-feature drift status for the detection result."
     },
     {
       "datasource": {
