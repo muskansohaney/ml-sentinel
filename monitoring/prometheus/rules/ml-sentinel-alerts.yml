@@ -61,3 +61,14 @@ groups:
         annotations:
           summary: ML Sentinel observed low model quality
           description: Quality from labeled predictions for the current model version has remained below 0.6.
+
+      - alert: MLModelStale
+        expr: |
+          ml_sentinel_model_age_days > 30
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel production model is stale
+          description: The served model version was registered more than 30 days ago, exceeding the policy's maximum model age.

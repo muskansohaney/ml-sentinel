@@ -107,6 +107,12 @@ MODEL_HEALTH_SCORE = Gauge(
 )
 
 
+MODEL_AGE_DAYS = Gauge(
+    "ml_sentinel_model_age_days",
+    "Days since the served model version was registered.",
+)
+
+
 MODEL_QUALITY = Gauge(
     "ml_sentinel_model_quality",
     "Current observed model quality.",

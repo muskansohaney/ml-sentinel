@@ -24,6 +24,7 @@ from ml_sentinel.monitoring.metrics import (
     DRIFTED_FEATURE_COUNT,
     FEATURE_DRIFT_DETECTED,
     FEATURE_DRIFT_SCORE,
+    MODEL_AGE_DAYS,
     MODEL_LATENCY_MS,
     MODEL_QUALITY,
     PREDICTION_DRIFT_DETECTED,
@@ -175,6 +176,7 @@ def update_monitoring_metrics(
     average_latency_ms: float | None,
     p95_latency_ms: float | None,
     model_health_score: float | None,
+    model_age_days: float | None,
 ) -> None:
     MONITORING_OBSERVATION_COUNT.set(observation_count)
     MONITORING_QUALITY_OBSERVATION_COUNT.set(quality_observation_count)
@@ -226,6 +228,9 @@ def update_monitoring_metrics(
         if model_health_score is None
         else model_health_score
     )
+    MODEL_AGE_DAYS.set(
+        float("nan") if model_age_days is None else model_age_days
+    )
 
 
 @app.get(
@@ -261,6 +266,7 @@ def monitoring_drift():
             average_latency_ms=average_latency_ms,
             p95_latency_ms=p95_latency_ms,
             model_health_score=None,
+            model_age_days=current_model_age_days,
         )
         return DriftMonitoringResponse(
             monitoring_status="insufficient_data",
@@ -317,6 +323,7 @@ def monitoring_drift():
         average_latency_ms=average_latency_ms,
         p95_latency_ms=p95_latency_ms,
         model_health_score=snapshot.model_health_score,
+        model_age_days=current_model_age_days,
     )
 
     return DriftMonitoringResponse(

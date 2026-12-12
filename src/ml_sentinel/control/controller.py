@@ -7,6 +7,7 @@ from ml_sentinel.monitoring.audit import record_decision
 from ml_sentinel.monitoring.metrics import (
     DRIFT_DETECTED,
     DRIFTED_FEATURE_COUNT,
+    MODEL_AGE_DAYS,
     MODEL_HEALTH_SCORE,
     MODEL_LATENCY_MS,
     MODEL_QUALITY,
@@ -69,6 +70,12 @@ class ReliabilityController:
             float("nan")
             if signals.model_health_score is None
             else signals.model_health_score
+        )
+
+        MODEL_AGE_DAYS.set(
+            float("nan")
+            if signals.model_age_days is None
+            else signals.model_age_days
         )
 
         action, policy_reason = evaluate_policy_with_reason(signals)

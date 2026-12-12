@@ -223,7 +223,7 @@ docker compose up -d prometheus grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update when `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status. Prometheus evaluates local alerts for sustained data drift, prediction drift, and model quality below 0.6; these alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update when `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, and the served model's age. Prometheus evaluates local alerts for sustained data drift, prediction drift, model quality below 0.6, and a served model older than 30 days; these alerts are visible in Prometheus and do not trigger model actions or external notifications.
 
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
 

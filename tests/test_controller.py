@@ -216,6 +216,7 @@ def test_controller_publishes_reliability_metrics(tmp_path):
     from ml_sentinel.monitoring.metrics import (
         DRIFT_DETECTED,
         DRIFTED_FEATURE_COUNT,
+        MODEL_AGE_DAYS,
         MODEL_HEALTH_SCORE,
         MODEL_LATENCY_MS,
         MODEL_QUALITY,
@@ -235,6 +236,7 @@ def test_controller_publishes_reliability_metrics(tmp_path):
             model_quality=0.42,
             latency_ms=150.0,
             model_health_score=0.73,
+            model_age_days=12.5,
         )
     )
 
@@ -245,6 +247,7 @@ def test_controller_publishes_reliability_metrics(tmp_path):
     assert MODEL_QUALITY._value.get() == 0.42
     assert MODEL_LATENCY_MS._value.get() == 150.0
     assert MODEL_HEALTH_SCORE._value.get() == 0.73
+    assert MODEL_AGE_DAYS._value.get() == 12.5
 
     assert (
         RELIABILITY_ACTION.labels(

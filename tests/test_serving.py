@@ -377,6 +377,18 @@ def test_monitoring_drift_reports_model_age_from_registry(client):
     assert data["model_age_days"] is not None
     assert 0.0 <= data["model_age_days"] < 1.0
 
+    metrics_text = client.get("/metrics").text
+    age_lines = [
+        line
+        for line in metrics_text.splitlines()
+        if line.startswith("ml_sentinel_model_age_days ")
+    ]
+    assert len(age_lines) == 1
+    assert float(age_lines[0].split()[1]) == pytest.approx(
+        data["model_age_days"],
+        abs=0.01,
+    )
+
 
 def test_monitoring_drift_retrains_stale_model_on_healthy_traffic(
     client,
