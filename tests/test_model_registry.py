@@ -97,3 +97,13 @@ def test_promote_model(mlflow_client):
     )
 
     assert production_version.version == model_version.version
+
+def test_model_age_days_from_registration_timestamp():
+    from ml_sentinel.registry.model_registry import model_age_days
+
+    registered_ms = 1_700_000_000_000
+    now = registered_ms / 1000 + 45 * 86_400
+
+    assert model_age_days(registered_ms, now=now) == pytest.approx(45.0)
+    assert model_age_days(None, now=now) is None
+    assert model_age_days(registered_ms, now=registered_ms / 1000 - 60) == 0.0

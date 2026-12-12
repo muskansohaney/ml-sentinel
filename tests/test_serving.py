@@ -368,3 +368,71 @@ def test_local_mlflow_train_register_serve_monitor_flow(
         "RETRAIN",
         "ROLLBACK",
     }
+
+
+def test_monitoring_drift_reports_model_age_from_registry(client):
+    data = client.get("/monitoring/drift").json()
+
+    # The fixture registers the production model during this test session.
+    assert data["model_age_days"] is not None
+    assert 0.0 <= data["model_age_days"] < 1.0
+
+
+def test_monitoring_drift_retrains_stale_model_on_healthy_traffic(
+    client,
+    tmp_path,
+    monkeypatch,
+):
+    import time
+
+    import ml_sentinel.serving.app as app_module
+
+    class ConstantModel:
+        def predict(self, features):
+            return np.zeros(len(features), dtype=int)
+
+    reference = pd.DataFrame(
+        {
+            "temperature": np.linspace(48, 52, 200),
+            "pressure": np.linspace(96, 104, 200),
+            "vibration": np.linspace(0.45, 0.55, 200),
+            "load": np.linspace(45, 55, 200),
+        }
+    )
+    reference_path = tmp_path / "reference.csv"
+    reference.to_csv(reference_path, index=False)
+    monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
+    monkeypatch.setattr(app_module, "MODEL", ConstantModel())
+    monkeypatch.setattr(
+        app_module,
+        "MONITORING_DB_PATH",
+        tmp_path / "observations.sqlite3",
+    )
+    monkeypatch.setattr(
+        app_module,
+        "MODEL_CREATED_AT_MS",
+        int((time.time() - 45 * 86_400) * 1000),
+    )
+
+    sample = reference.iloc[np.linspace(0, len(reference) - 1, 30).astype(int)]
+    for row in sample.itertuples(index=False):
+        response = client.post(
+            "/predict",
+            json={
+                "temperature": row.temperature,
+                "pressure": row.pressure,
+                "vibration": row.vibration,
+                "load": row.load,
+                "actual_target": 0,
+            },
+        )
+        assert response.status_code == 200
+
+    data = client.get("/monitoring/drift").json()
+
+    assert data["monitoring_status"] == "evaluated"
+    assert data["drift_detected"] is False
+    assert data["model_quality"] == 1.0
+    assert data["model_age_days"] == pytest.approx(45.0, abs=0.01)
+    assert data["policy_action"] == "RETRAIN"
+    assert data["policy_reason"] == "model_age_above_threshold"

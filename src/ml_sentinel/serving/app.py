@@ -53,7 +53,7 @@ from ml_sentinel.monitoring.service import (
 )
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.policy.engine import evaluate_policy_with_reason
-from ml_sentinel.registry.model_registry import MODEL_NAME
+from ml_sentinel.registry.model_registry import MODEL_NAME, model_age_days
 
 
 MLFLOW_TRACKING_URI = os.getenv(
@@ -104,6 +104,7 @@ class DriftMonitoringResponse(BaseModel):
     feature_drift_threshold: float
     model_quality: float | None
     model_health_score: float | None
+    model_age_days: float | None
     average_latency_ms: float | None
     p95_latency_ms: float | None
     policy_action: str | None
@@ -132,10 +133,14 @@ def load_model():
 
     model = mlflow.sklearn.load_model(model_uri)
 
-    return model, str(production_version.version)
+    return (
+        model,
+        str(production_version.version),
+        production_version.creation_timestamp,
+    )
 
 
-MODEL, MODEL_VERSION = load_model()
+MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS = load_model()
 
 
 @app.get("/health")
@@ -240,6 +245,7 @@ def monitoring_drift():
         limit=MAX_PRODUCTION_OBSERVATIONS,
     )
     quality_observation_count = quality.correct + quality.incorrect
+    current_model_age_days = model_age_days(MODEL_CREATED_AT_MS)
 
     if len(production_data) < MIN_PRODUCTION_OBSERVATIONS:
         update_monitoring_metrics(
@@ -268,6 +274,7 @@ def monitoring_drift():
             feature_drift_threshold=FEATURE_DRIFT_THRESHOLD,
             model_quality=quality.accuracy,
             model_health_score=None,
+            model_age_days=current_model_age_days,
             average_latency_ms=average_latency_ms,
             p95_latency_ms=p95_latency_ms,
             policy_action=None,
@@ -294,6 +301,7 @@ def monitoring_drift():
         latency_ms=p95_latency_ms,
         reference_predictions=reference_predictions,
         production_predictions=production_predictions,
+        model_age_days=current_model_age_days,
     )
     action, policy_reason = evaluate_policy_with_reason(snapshot.signals)
     update_monitoring_metrics(
@@ -323,6 +331,7 @@ def monitoring_drift():
         feature_drift_threshold=snapshot.feature_drift_threshold,
         model_quality=snapshot.signals.model_quality,
         model_health_score=snapshot.model_health_score,
+        model_age_days=current_model_age_days,
         average_latency_ms=average_latency_ms,
         p95_latency_ms=p95_latency_ms,
         policy_action=action.value,

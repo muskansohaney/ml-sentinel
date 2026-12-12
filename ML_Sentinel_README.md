@@ -99,7 +99,7 @@ A training-serving skew scenario reports temperature in Fahrenheit while the tar
 
 A bad-model canary scenario trains a deliberately broken candidate on inverted labels, scores it and the production model on the same labeled synthetic traffic, and passes both accuracies to canary evaluation, which blocks the candidate. A healthy retrained candidate can differ from the production model by about one accuracy point on the same traffic, so a small canary tolerance avoids blocking it. These checks do not register or promote any model.
 
-A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The live service does not yet supply model age from the registry. These tests do not alter live traffic or invoke real deployment actions.
+A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ## Architecture
 

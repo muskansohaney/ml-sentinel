@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 from mlflow import MlflowClient
 
 
@@ -144,3 +146,22 @@ def promote_model(
         name=model_name,
         alias=alias,
     )
+
+
+def model_age_days(
+    creation_timestamp_ms: int | None,
+    now: float | None = None,
+) -> float | None:
+    """Return days since a model version was registered.
+
+    ``creation_timestamp_ms`` is MLflow's registration time in epoch
+    milliseconds; ``now`` is in epoch seconds and defaults to the current
+    time.
+    """
+
+    if creation_timestamp_ms is None:
+        return None
+
+    current_time = time.time() if now is None else now
+    age_seconds = current_time - creation_timestamp_ms / 1000
+    return max(0.0, age_seconds / 86_400)
