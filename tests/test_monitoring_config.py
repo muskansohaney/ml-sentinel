@@ -1,0 +1,120 @@
+"""Keep alert rules and dashboard thresholds aligned with policy defaults."""
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+from ml_sentinel.drift.detector import (
+    DRIFT_SHARE_THRESHOLD,
+    PREDICTION_DRIFT_THRESHOLD,
+)
+from ml_sentinel.policy.engine import ReliabilitySignals
+
+MONITORING_DIR = Path(__file__).resolve().parents[1] / "monitoring"
+ALERT_RULES_PATH = MONITORING_DIR / "prometheus" / "rules" / "ml-sentinel-alerts.yml"
+DASHBOARD_PATH = (
+    MONITORING_DIR / "grafana" / "dashboards" / "ml-sentinel-reliability.json"
+)
+
+POLICY_DEFAULTS = ReliabilitySignals()
+
+
+def alert_threshold(alert_name, metric, operator):
+    groups = yaml.safe_load(ALERT_RULES_PATH.read_text())["groups"]
+    rules = {
+        rule["alert"]: rule["expr"]
+        for group in groups
+        for rule in group["rules"]
+    }
+    match = re.search(
+        rf"\b{re.escape(metric)}\s*{re.escape(operator)}\s*([0-9.]+)",
+        rules[alert_name],
+    )
+    assert match, f"{alert_name} has no '{metric} {operator} N' condition"
+    return float(match.group(1))
+
+
+def dashboard_threshold(metric):
+    panels = json.loads(DASHBOARD_PATH.read_text())["panels"]
+    matching = [
+        panel
+        for panel in panels
+        if any(target.get("expr") == metric for target in panel.get("targets", []))
+    ]
+    assert len(matching) == 1, f"expected one panel plotting {metric}"
+    steps = matching[0]["fieldConfig"]["defaults"]["thresholds"]["steps"]
+    values = [step["value"] for step in steps if step["value"] is not None]
+    assert len(values) == 1, f"expected one threshold step for {metric}"
+    return float(values[0])
+
+
+@pytest.mark.parametrize(
+    ("alert_name", "metric", "operator", "policy_value"),
+    [
+        (
+            "MLHighPredictionLatency",
+            "ml_sentinel_monitoring_p95_latency_ms",
+            ">",
+            POLICY_DEFAULTS.latency_threshold_ms,
+        ),
+        (
+            "MLModelQualityBelowThreshold",
+            "ml_sentinel_model_quality",
+            "<",
+            POLICY_DEFAULTS.quality_threshold,
+        ),
+        (
+            "MLModelStale",
+            "ml_sentinel_model_age_days",
+            ">",
+            POLICY_DEFAULTS.max_model_age_days,
+        ),
+    ],
+)
+def test_alert_thresholds_match_policy_defaults(
+    alert_name,
+    metric,
+    operator,
+    policy_value,
+):
+    assert alert_threshold(alert_name, metric, operator) == policy_value
+
+
+@pytest.mark.parametrize(
+    ("metric", "policy_value"),
+    [
+        (
+            "ml_sentinel_monitoring_drift_share",
+            POLICY_DEFAULTS.drift_share_threshold,
+        ),
+        ("ml_sentinel_model_quality", POLICY_DEFAULTS.quality_threshold),
+        ("ml_sentinel_prediction_drift_score", PREDICTION_DRIFT_THRESHOLD),
+        ("ml_sentinel_model_age_days", POLICY_DEFAULTS.max_model_age_days),
+    ],
+)
+def test_dashboard_thresholds_match_policy_defaults(metric, policy_value):
+    assert dashboard_threshold(metric) == policy_value
+
+
+def test_latency_dashboard_threshold_matches_policy_default():
+    # The latency panel plots average and P95 latency together.
+    panels = json.loads(DASHBOARD_PATH.read_text())["panels"]
+    panel = next(
+        panel
+        for panel in panels
+        if any(
+            target.get("expr") == "ml_sentinel_monitoring_p95_latency_ms"
+            for target in panel.get("targets", [])
+        )
+    )
+    steps = panel["fieldConfig"]["defaults"]["thresholds"]["steps"]
+    values = [step["value"] for step in steps if step["value"] is not None]
+
+    assert values == [POLICY_DEFAULTS.latency_threshold_ms]
+
+
+def test_drift_share_policy_default_matches_detector():
+    assert POLICY_DEFAULTS.drift_share_threshold == DRIFT_SHARE_THRESHOLD
