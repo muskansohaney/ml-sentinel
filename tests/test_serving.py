@@ -80,6 +80,8 @@ def client(tmp_path_factory):
     monitoring_dir = tmp_path_factory.mktemp("monitoring")
     app_module.MONITORING_DB_PATH = monitoring_dir / "observations.sqlite3"
     app_module.DECISION_LOG_PATH = monitoring_dir / "decisions.jsonl"
+    # Tests replace the served model directly; refresh is opted into per test.
+    app_module.MODEL_REFRESH_INTERVAL_SECONDS = float("inf")
     return TestClient(app_module.app)
 
 
@@ -465,3 +467,146 @@ def test_monitoring_drift_retrains_stale_model_on_healthy_traffic(
         45.0,
         abs=0.01,
     )
+
+
+def _register_production_candidate(registry):
+    """Register a second model version in the temporary test registry."""
+
+    X, y = make_classification(
+        n_samples=100,
+        n_features=4,
+        n_informative=3,
+        n_redundant=0,
+        random_state=7,
+    )
+    with mlflow.start_run() as run:
+        mlflow.sklearn.log_model(
+            LogisticRegression(random_state=7).fit(X, y),
+            name="model",
+        )
+    return mlflow.register_model(
+        model_uri=f"runs:/{run.info.run_id}/model",
+        name="ml-sentinel-model",
+    )
+
+
+@pytest.fixture
+def isolated_serving_model(client, monkeypatch):
+    """Restore the served model and production alias after a refresh test."""
+
+    import ml_sentinel.serving.app as app_module
+
+    tracking_uri = mlflow.get_tracking_uri()
+    # Guard: only move aliases in the temporary registry created by `client`.
+    assert tracking_uri.startswith("sqlite:///")
+    assert "pytest-of-" in tracking_uri or "/tmp" in tracking_uri
+
+    registry = mlflow.MlflowClient()
+    original_version = registry.get_model_version_by_alias(
+        name="ml-sentinel-model",
+        alias="production",
+    ).version
+    for name in ("MODEL", "MODEL_VERSION", "MODEL_CREATED_AT_MS"):
+        monkeypatch.setattr(app_module, name, getattr(app_module, name))
+    monkeypatch.setattr(app_module, "MODEL_REFRESH_INTERVAL_SECONDS", 0.0)
+
+    try:
+        yield app_module, registry
+    finally:
+        registry.set_registered_model_alias(
+            name="ml-sentinel-model",
+            alias="production",
+            version=original_version,
+        )
+
+
+def test_service_reloads_model_when_production_alias_moves(
+    client,
+    isolated_serving_model,
+):
+    app_module, registry = isolated_serving_model
+    original_version = app_module.MODEL_VERSION
+    candidate = _register_production_candidate(registry)
+    assert str(candidate.version) != original_version
+
+    registry.set_registered_model_alias(
+        name="ml-sentinel-model",
+        alias="production",
+        version=candidate.version,
+    )
+
+    health = client.get("/health").json()
+    prediction = client.post(
+        "/predict",
+        json={
+            "temperature": 50.0,
+            "pressure": 100.0,
+            "vibration": 0.5,
+            "load": 70.0,
+        },
+    ).json()
+
+    assert health["model_version"] == str(candidate.version)
+    assert prediction["model_version"] == str(candidate.version)
+    assert app_module.MODEL_CREATED_AT_MS == candidate.creation_timestamp
+
+
+def test_service_keeps_model_when_alias_is_unchanged(
+    client,
+    isolated_serving_model,
+):
+    app_module, _ = isolated_serving_model
+    served_model = app_module.MODEL
+
+    assert app_module.refresh_model_if_alias_changed() is False
+    assert app_module.MODEL is served_model
+
+
+def test_service_keeps_serving_when_registry_check_fails(
+    client,
+    isolated_serving_model,
+    monkeypatch,
+):
+    app_module, _ = isolated_serving_model
+    served_model = app_module.MODEL
+    served_version = app_module.MODEL_VERSION
+
+    class UnavailableRegistry:
+        def get_model_version_by_alias(self, **kwargs):
+            raise ConnectionError("registry unavailable")
+
+    monkeypatch.setattr(app_module.mlflow, "MlflowClient", UnavailableRegistry)
+
+    assert app_module.refresh_model_if_alias_changed() is False
+    assert app_module.MODEL is served_model
+    assert client.get("/health").json()["model_version"] == served_version
+
+
+def test_registry_is_checked_at_most_once_per_interval(
+    client,
+    isolated_serving_model,
+    monkeypatch,
+):
+    import time
+
+    app_module, _ = isolated_serving_model
+    calls = []
+
+    class CountingRegistry:
+        def get_model_version_by_alias(self, **kwargs):
+            calls.append(kwargs)
+            raise ConnectionError("not needed")
+
+    monkeypatch.setattr(app_module.mlflow, "MlflowClient", CountingRegistry)
+    monkeypatch.setattr(app_module, "MODEL_REFRESH_INTERVAL_SECONDS", 3600.0)
+    monkeypatch.setattr(
+        app_module,
+        "_last_model_check",
+        time.monotonic() - 3601.0,
+    )
+
+    for _ in range(3):
+        app_module.refresh_model_if_alias_changed()
+
+    assert len(calls) == 1
+

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import logging
 import os
+import threading
 import time
 import pandas as pd
 import mlflow
@@ -65,6 +67,12 @@ MLFLOW_TRACKING_URI = os.getenv(
 )
 
 mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+
+MODEL_REFRESH_INTERVAL_SECONDS = float(
+    os.getenv("MODEL_REFRESH_INTERVAL_SECONDS", "60")
+)
+
+logger = logging.getLogger(__name__)
 
 
 app = FastAPI(
@@ -145,13 +153,73 @@ def load_model():
 
 MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS = load_model()
 
+_model_lock = threading.Lock()
+_last_model_check = time.monotonic()
+
+
+def refresh_model_if_alias_changed() -> bool:
+    """Reload the served model when the production alias has moved.
+
+    The registry is checked at most once per refresh interval. If the
+    check or the load fails, the current model keeps serving. The alias
+    is only read, never changed.
+    """
+
+    global MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS, _last_model_check
+
+    with _model_lock:
+        now = time.monotonic()
+        if now - _last_model_check < MODEL_REFRESH_INTERVAL_SECONDS:
+            return False
+        _last_model_check = now
+
+        try:
+            production_version = mlflow.MlflowClient().get_model_version_by_alias(
+                name=MODEL_NAME,
+                alias="production",
+            )
+            version = str(production_version.version)
+            if version == MODEL_VERSION:
+                return False
+
+            model = mlflow.sklearn.load_model(
+                f"models:/{MODEL_NAME}/{version}"
+            )
+        except Exception:
+            logger.warning(
+                "Could not refresh the production model; "
+                "continuing to serve version %s.",
+                MODEL_VERSION,
+                exc_info=True,
+            )
+            return False
+
+        logger.info(
+            "Production alias moved from version %s to %s; reloaded model.",
+            MODEL_VERSION,
+            version,
+        )
+        MODEL = model
+        MODEL_VERSION = version
+        MODEL_CREATED_AT_MS = production_version.creation_timestamp
+        return True
+
+
+def current_model():
+    """Return a consistent model, version, and registration time."""
+
+    refresh_model_if_alias_changed()
+    with _model_lock:
+        return MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS
+
 
 @app.get("/health")
 def health():
+    _, model_version, _ = current_model()
     return {
         "status": "healthy",
         "model_name": MODEL_NAME,
-        "model_version": MODEL_VERSION,
+        "model_version": model_version,
     }
 
 
@@ -241,18 +309,19 @@ def update_monitoring_metrics(
 )
 def monitoring_drift():
     """Report drift and quality from recent predictions served locally."""
+    model, model_version, model_created_at_ms = current_model()
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,
-        MODEL_VERSION,
+        model_version,
         limit=MAX_PRODUCTION_OBSERVATIONS,
     )
     average_latency_ms, p95_latency_ms = load_recent_latency(
         MONITORING_DB_PATH,
-        MODEL_VERSION,
+        model_version,
         limit=MAX_PRODUCTION_OBSERVATIONS,
     )
     quality_observation_count = quality.correct + quality.incorrect
-    current_model_age_days = model_age_days(MODEL_CREATED_AT_MS)
+    current_model_age_days = model_age_days(model_created_at_ms)
 
     if len(production_data) < MIN_PRODUCTION_OBSERVATIONS:
         update_monitoring_metrics(
@@ -299,7 +368,7 @@ def monitoring_drift():
     production_predictions = production_data["prediction"] if "prediction" in production_data else None
     production_features = production_data[FEATURE_COLUMNS]
     reference_predictions = pd.Series(
-        MODEL.predict(reference_data[FEATURE_COLUMNS]),
+        model.predict(reference_data[FEATURE_COLUMNS]),
         dtype=int,
     )
     snapshot = collect_monitoring_snapshot(
@@ -361,6 +430,7 @@ def monitoring_drift():
 
 @app.post("/predict", response_model=PredictionResponse)
 def predict(request: PredictionRequest):
+    model, model_version, _ = current_model()
     start_time = time.perf_counter()
 
     try:
@@ -375,14 +445,14 @@ def predict(request: PredictionRequest):
             ]
         )
 
-        prediction = int(MODEL.predict(features)[0])
+        prediction = int(model.predict(features)[0])
         latency_seconds = time.perf_counter() - start_time
         record_prediction(
             MONITORING_DB_PATH,
             features.iloc[0].to_dict(),
             prediction,
             request.actual_target,
-            MODEL_VERSION,
+            model_version,
             latency_ms=latency_seconds * 1000,
         )
         if request.actual_target is not None:
@@ -394,32 +464,32 @@ def predict(request: PredictionRequest):
 
             QUALITY_COUNT.labels(
                 model_name=MODEL_NAME,
-                model_version=MODEL_VERSION,
+                model_version=model_version,
                 result=result,
             ).inc()
 
         PREDICTION_COUNT.labels(
             model_name=MODEL_NAME,
-            model_version=MODEL_VERSION,
+            model_version=model_version,
             prediction=str(prediction),
         ).inc()
 
         PREDICTION_LATENCY.labels(
             model_name=MODEL_NAME,
-            model_version=MODEL_VERSION,
+            model_version=model_version,
         ).observe(latency_seconds)
 
         return PredictionResponse(
             prediction=prediction,
             model_name=MODEL_NAME,
-            model_version=MODEL_VERSION,
+            model_version=model_version,
             latency_ms=latency_seconds * 1000,
         )
 
     except Exception:
         PREDICTION_ERRORS.labels(
             model_name=MODEL_NAME,
-            model_version=MODEL_VERSION,
+            model_version=model_version,
         ).inc()
 
         raise
