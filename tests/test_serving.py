@@ -77,9 +77,9 @@ def client(tmp_path_factory):
 
     import ml_sentinel.serving.app as app_module
 
-    app_module.MONITORING_DB_PATH = (
-        tmp_path_factory.mktemp("monitoring") / "observations.sqlite3"
-    )
+    monitoring_dir = tmp_path_factory.mktemp("monitoring")
+    app_module.MONITORING_DB_PATH = monitoring_dir / "observations.sqlite3"
+    app_module.DECISION_LOG_PATH = monitoring_dir / "decisions.jsonl"
     return TestClient(app_module.app)
 
 
@@ -425,6 +425,8 @@ def test_monitoring_drift_retrains_stale_model_on_healthy_traffic(
         "MODEL_CREATED_AT_MS",
         int((time.time() - 45 * 86_400) * 1000),
     )
+    decision_log_path = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(app_module, "DECISION_LOG_PATH", decision_log_path)
 
     sample = reference.iloc[np.linspace(0, len(reference) - 1, 30).astype(int)]
     for row in sample.itertuples(index=False):
@@ -448,3 +450,18 @@ def test_monitoring_drift_retrains_stale_model_on_healthy_traffic(
     assert data["model_age_days"] == pytest.approx(45.0, abs=0.01)
     assert data["policy_action"] == "RETRAIN"
     assert data["policy_reason"] == "model_age_above_threshold"
+
+    import json
+
+    events = [
+        json.loads(line)
+        for line in decision_log_path.read_text().splitlines()
+    ]
+    assert len(events) == 1
+    assert events[0]["action"] == "RETRAIN"
+    assert events[0]["policy_reason"] == "model_age_above_threshold"
+    assert events[0]["status"] == "DRY_RUN"
+    assert events[0]["signals"]["model_age_days"] == pytest.approx(
+        45.0,
+        abs=0.01,
+    )

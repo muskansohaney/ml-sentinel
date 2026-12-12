@@ -11,6 +11,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ml_sentinel.config.settings import (
+    DECISION_LOG_PATH,
     MONITORING_DB_PATH,
     REFERENCE_DATA_PATH,
 )
@@ -53,7 +54,8 @@ from ml_sentinel.monitoring.service import (
     collect_monitoring_snapshot,
 )
 from ml_sentinel.monitoring.signals import QualitySnapshot
-from ml_sentinel.policy.engine import evaluate_policy_with_reason
+from ml_sentinel.control.actions import ActionExecutor
+from ml_sentinel.control.controller import ReliabilityController
 from ml_sentinel.registry.model_registry import MODEL_NAME, model_age_days
 
 
@@ -309,7 +311,13 @@ def monitoring_drift():
         production_predictions=production_predictions,
         model_age_days=current_model_age_days,
     )
-    action, policy_reason = evaluate_policy_with_reason(snapshot.signals)
+    # Route the decision through the dry-run controller so it is audited.
+    # No retraining, rollback, or deployment action is performed.
+    decision = ReliabilityController(
+        executor=ActionExecutor(dry_run=True),
+        audit_log_path=str(DECISION_LOG_PATH),
+    ).evaluate_and_act(snapshot.signals)
+    action, policy_reason = decision.action, decision.policy_reason
     update_monitoring_metrics(
         observation_count=len(production_data),
         quality_observation_count=quality_observation_count,
