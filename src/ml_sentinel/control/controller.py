@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 from ml_sentinel.control.actions import ActionExecutor, ActionResult
 from ml_sentinel.monitoring.audit import record_decision
@@ -21,6 +22,9 @@ from ml_sentinel.policy.engine import (
 )
 
 
+DEFAULT_AUDIT_LOG_PATH: str | Path = "logs/decisions.jsonl"
+
+
 @dataclass(frozen=True)
 class ControlDecision:
     """Policy decision and resulting control action."""
@@ -36,10 +40,13 @@ class ReliabilityController:
     def __init__(
         self,
         executor: ActionExecutor | None = None,
-        audit_log_path: str = "logs/decisions.jsonl",
+        audit_log_path: str | Path | None = None,
     ) -> None:
         self.executor = executor or ActionExecutor()
-        self.audit_log_path = audit_log_path
+        # Resolve the default when constructed so tests can redirect it.
+        self.audit_log_path = (
+            DEFAULT_AUDIT_LOG_PATH if audit_log_path is None else audit_log_path
+        )
 
     def evaluate_and_act(
         self,

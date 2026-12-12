@@ -262,3 +262,13 @@ def test_controller_publishes_reliability_metrics(tmp_path):
         )._value.get()
         == 0
     )
+
+
+def test_controller_defaults_to_configured_audit_log(isolated_audit_log):
+    controller = ReliabilityController(executor=FakeExecutor())
+
+    controller.evaluate_and_act(ReliabilitySignals())
+
+    assert controller.audit_log_path == isolated_audit_log
+    assert len(isolated_audit_log.read_text().splitlines()) == 1
+
