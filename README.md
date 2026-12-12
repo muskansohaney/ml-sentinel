@@ -208,6 +208,23 @@ The test suite includes a local MLflow acceptance path that trains and registers
 
 The local drift report is available from `GET /monitoring/drift`. Successful predictions are recorded in an ignored local SQLite database. The report compares the latest 1,000 observations (after at least 30 are collected) with the configured reference data; labeled predictions from the current model version provide model-quality metrics. The response includes a stable policy reason code when evaluation is available. The Prometheus `/metrics` endpoint exports observation counts, drift share, and evaluation status. Reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision.
 
+## Reliability Policy
+
+The policy engine evaluates rules in priority order and returns the first match. Every decision includes a stable reason code, which appears in `/monitoring/drift` responses and controller audit events. A rule whose signal is unavailable, such as latency or quality without observations, is skipped. Thresholds shown are defaults and can be configured per evaluation.
+
+| Priority | Condition | Action | Reason code |
+|---|---|---|---|
+| 1 | P95 latency above 500 ms | `ROLLBACK` | `latency_above_threshold` |
+| 2 | Quality below 0.60 while at least one feature, but fewer than 50% of features, drifted | `BLOCK_DEPLOYMENT` | `suspected_training_serving_skew` |
+| 3 | Quality below 0.60 otherwise | `RETRAIN` | `model_quality_below_threshold` |
+| 4 | Prediction drift and at least 50% of features drifted | `RETRAIN` | `feature_and_prediction_drift_detected` |
+| 5 | Prediction drift with fewer than 50% of features drifted | `RETRAIN` | `prediction_drift_detected` |
+| 6 | Aggregate feature drift without prediction drift | `RETRAIN` | `feature_drift_detected` |
+| 7 | Model registered more than 30 days ago | `RETRAIN` | `model_age_above_threshold` |
+| 8 | No rule matched | `KEEP` | `no_reliability_threshold_breached` |
+
+Actions run through a dry-run executor by default: they are recorded but do not retrain, roll back, or block anything.
+
 ## Local Monitoring Dashboard
 
 In one terminal, run the API locally on port 8000:
