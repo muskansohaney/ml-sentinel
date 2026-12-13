@@ -48,38 +48,40 @@ Verify
    ↺
 ```
 
-## Planned Capabilities
+## Capabilities
+
+Everything below runs locally without AWS. Actions that change models, such as retraining, promotion, and rollback, are implemented but run in dry-run mode by default; the local API only records them.
 
 ### Model Lifecycle
-- Experiment tracking
-- Model versioning
-- Model evaluation
-- Model promotion
-- Model rollback
+- Experiment tracking and model versioning with MLflow
+- Cross-validated model evaluation and optional candidate benchmarks
+- Validation and canary-checked promotion through the `production` alias
+- Rollback to the previous registered version
+- Serving that follows the `production` alias without a restart
 
 ### ML Observability
-- Data drift detection
+- Aggregate and per-feature data drift detection
 - Prediction drift detection
-- Model quality monitoring
-- Latency monitoring
-- Feature monitoring
+- Model quality from labeled predictions
+- Average and P95 latency monitoring
+- Model age from the registry
+- Prometheus metrics, a Grafana dashboard, and local alert rules
 
 ### Reliability
-- Deployment policies
-- Canary evaluation
-- Automatic rollback
+- A prioritized policy engine with stable reason codes (see [Reliability Policy](#reliability-policy))
+- Canary evaluation of candidate models
 - Model health scoring
-- Failure detection
+- Suspected training-serving skew detection
+- Audit events for every controller decision, including live monitoring
 
 ### Automation
-- Automated retraining
-- Model promotion
-- Deployment blocking
-- Recovery workflows
+- Retraining followed by validation and promotion when approved
+- Deployment blocking, local to ML Sentinel
+- Rollback when latency exceeds its threshold
 
 ### Chaos Testing
 
-The platform will intentionally introduce failures such as:
+The local chaos runner intentionally introduces these failures:
 
 - Data drift
 - Concept drift
@@ -91,7 +93,7 @@ The platform will intentionally introduce failures such as:
 
 The objective is to test whether the platform can detect and respond to these situations.
 
-The local chaos runner currently sends synthetic drift, spike, shift, and corruption scenarios through monitoring and the dry-run control loop. Actions follow configured policy thresholds; for example, corruption limited to one feature can remain below the aggregate drift threshold. It can also supply a latency signal to exercise rollback policy.
+The chaos runner sends synthetic drift, spike, shift, and corruption scenarios through monitoring and the dry-run control loop. Actions follow configured policy thresholds; for example, corruption limited to one feature can remain below the aggregate drift threshold. It can also supply a latency signal to exercise rollback policy.
 
 A concept-drift scenario keeps the baseline feature distribution but inverts the feature-target relationship, so feature drift detection does not flag it. When a fitted model is passed to the chaos runner, it scores the scenario labels on rows with complete features and supplies the resulting quality signal, which triggers retraining when accuracy falls below the policy threshold.
 
@@ -100,6 +102,12 @@ A training-serving skew scenario reports temperature in Fahrenheit while the tar
 A bad-model canary scenario trains a deliberately broken candidate on inverted labels, scores it and the production model on the same labeled synthetic traffic, and passes both accuracies to canary evaluation, which blocks the candidate. A healthy retrained candidate can differ from the production model by about one accuracy point on the same traffic, so a small canary tolerance avoids blocking it. These checks do not register or promote any model.
 
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
+
+### Not Yet Built
+- Live traffic splitting between model versions; canary checks compare models on the same data instead
+- Scheduled monitoring; evaluation runs when `/monitoring/drift` is requested
+- An adapter for an external deployment platform
+- Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
 ## Architecture
 
@@ -143,14 +151,16 @@ A stale-model scenario sends healthy traffic through the control loop with a sup
 
 The project is designed to run locally using free/open-source tools.
 
-Planned technologies include:
+Technologies in use:
 
 - Python
-- scikit-learn
+- scikit-learn, with optional XGBoost and LightGBM benchmarks
+- SHAP
 - MLflow
 - FastAPI
-- DuckDB
 - Evidently
+- SQLite for local prediction observations
+- DVC for local data versioning
 - Prometheus
 - Grafana
 - Docker
@@ -188,9 +198,9 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 ## Status
 
-🚧 Currently under development.
+🚧 Under active development.
 
-**Day 01 — Platform foundation**
+The local reliability loop runs end to end: the API serves the production model, records predictions, evaluates drift, quality, latency, and model age, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
