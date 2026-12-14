@@ -610,3 +610,66 @@ def test_registry_is_checked_at_most_once_per_interval(
 
     assert len(calls) == 1
 
+
+
+def test_scheduled_monitoring_repeats_and_survives_failures():
+    import threading
+
+    import ml_sentinel.serving.app as app_module
+
+    stop_event = threading.Event()
+    calls = []
+
+    def evaluate():
+        calls.append(None)
+        if len(calls) == 1:
+            raise RuntimeError("transient failure")
+        if len(calls) >= 3:
+            stop_event.set()
+
+    worker = threading.Thread(
+        target=app_module.run_scheduled_monitoring,
+        args=(stop_event, 0.01, evaluate),
+    )
+    worker.start()
+    worker.join(timeout=5)
+
+    assert not worker.is_alive()
+    assert len(calls) == 3
+
+
+def test_scheduled_monitoring_can_be_disabled():
+    import threading
+
+    import ml_sentinel.serving.app as app_module
+
+    assert app_module.start_scheduled_monitoring(threading.Event(), 0) is None
+
+
+def test_app_lifespan_runs_scheduled_monitoring(client, monkeypatch):
+    import time
+
+    import ml_sentinel.serving.app as app_module
+
+    calls = []
+    monkeypatch.setattr(app_module, "MONITORING_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(
+        app_module,
+        "evaluate_monitoring",
+        lambda: calls.append(time.monotonic()),
+    )
+
+    with TestClient(app_module.app):
+        deadline = time.monotonic() + 5
+        while len(calls) < 2 and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    calls_at_shutdown = len(calls)
+    time.sleep(0.2)
+
+    assert calls_at_shutdown >= 2
+    assert len(calls) == calls_at_shutdown
+    assert not any(
+        thread.name == "ml-sentinel-monitoring" and thread.is_alive()
+        for thread in __import__("threading").enumerate()
+    )

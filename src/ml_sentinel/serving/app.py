@@ -4,6 +4,8 @@ import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
+
 import pandas as pd
 import mlflow
 import mlflow.sklearn
@@ -72,13 +74,31 @@ MODEL_REFRESH_INTERVAL_SECONDS = float(
     os.getenv("MODEL_REFRESH_INTERVAL_SECONDS", "60")
 )
 
+# Seconds between background monitoring evaluations; 0 disables them.
+MONITORING_INTERVAL_SECONDS = float(
+    os.getenv("MONITORING_INTERVAL_SECONDS", "60")
+)
+
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    stop_event = threading.Event()
+    worker = start_scheduled_monitoring(stop_event)
+    try:
+        yield
+    finally:
+        stop_event.set()
+        if worker is not None:
+            worker.join(timeout=30)
 
 
 app = FastAPI(
     title="ML Sentinel",
     description="Production ML reliability platform",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 
@@ -309,6 +329,59 @@ def update_monitoring_metrics(
 )
 def monitoring_drift():
     """Report drift and quality from recent predictions served locally."""
+    return evaluate_monitoring()
+
+
+_evaluation_lock = threading.Lock()
+
+
+def evaluate_monitoring() -> DriftMonitoringResponse:
+    """Evaluate monitoring once; requests and the scheduler share this."""
+
+    with _evaluation_lock:
+        return _evaluate_monitoring()
+
+
+def start_scheduled_monitoring(
+    stop_event: threading.Event,
+    interval_seconds: float | None = None,
+) -> threading.Thread | None:
+    """Start background monitoring unless the interval disables it."""
+
+    interval = (
+        MONITORING_INTERVAL_SECONDS
+        if interval_seconds is None
+        else interval_seconds
+    )
+    if interval <= 0:
+        logger.info("Scheduled monitoring is disabled.")
+        return None
+
+    worker = threading.Thread(
+        target=run_scheduled_monitoring,
+        args=(stop_event, interval, lambda: evaluate_monitoring()),
+        name="ml-sentinel-monitoring",
+        daemon=True,
+    )
+    worker.start()
+    return worker
+
+
+def run_scheduled_monitoring(
+    stop_event: threading.Event,
+    interval_seconds: float,
+    evaluate,
+) -> None:
+    """Evaluate every interval until stopped; failures do not end the loop."""
+
+    while not stop_event.wait(interval_seconds):
+        try:
+            evaluate()
+        except Exception:
+            logger.exception("Scheduled monitoring evaluation failed.")
+
+
+def _evaluate_monitoring() -> DriftMonitoringResponse:
     model, model_version, model_created_at_ms = current_model()
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,

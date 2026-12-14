@@ -65,6 +65,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 - Model quality from labeled predictions
 - Average and P95 latency monitoring
 - Model age from the registry
+- Scheduled background evaluation of monitoring signals
 - Prometheus metrics, a Grafana dashboard, and local alert rules
 
 ### Reliability
@@ -105,7 +106,6 @@ A stale-model scenario sends healthy traffic through the control loop with a sup
 
 ### Not Yet Built
 - Live traffic splitting between model versions; canary checks compare models on the same data instead
-- Scheduled monitoring; evaluation runs when `/monitoring/drift` is requested
 - An adapter for an external deployment platform
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
@@ -200,7 +200,7 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 🚧 Under active development.
 
-The local reliability loop runs end to end: the API serves the production model, records predictions, evaluates drift, quality, latency, and model age, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
+The local reliability loop runs end to end: the API serves the production model, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
@@ -219,6 +219,8 @@ The test suite includes a local MLflow acceptance path that trains and registers
 ## Drift Monitoring API
 
 `GET /monitoring/drift` compares the latest 1,000 locally stored prediction observations with the configured reference data after at least 30 observations have been collected. Successful predictions are recorded in the ignored `logs/monitoring.sqlite3` database; labeled predictions from the current model version provide model-quality metrics. When evaluation is available, the response includes aggregate and per-feature drift, quality, average and P95 latency, the model health score, model age, a policy action, and a stable reason code. The Prometheus `/metrics` endpoint exports observation counts, drift share, evaluation status, latency, health, and model age.
+
+The API also runs the same evaluation in the background every `MONITORING_INTERVAL_SECONDS` (60 by default), so metrics, alerts, and the audit log stay current without requests; set it to `0` to disable the schedule. A failed scheduled evaluation is logged and retried at the next interval, and scheduled and requested evaluations never run at the same time. Each API process runs its own schedule. With the default interval, an API that has enough observations appends about 1,440 audit events per day.
 
 Reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision.
 
@@ -254,7 +256,7 @@ docker compose up -d prometheus grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update when `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, and the served model's age. Prometheus evaluates local alerts for sustained data drift, prediction drift, model quality below 0.6, and a served model older than 30 days; these alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, and the served model's age. Prometheus evaluates local alerts for sustained data drift, prediction drift, model quality below 0.6, and a served model older than 30 days; these alerts are visible in Prometheus and do not trigger model actions or external notifications.
 
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
 
