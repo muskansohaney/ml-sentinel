@@ -53,10 +53,12 @@ class ReliabilityController:
         signals: ReliabilitySignals,
         *,
         record: bool = True,
+        trigger: str | None = None,
     ) -> ControlDecision:
         """Evaluate reliability signals, publish metrics, execute, and audit.
 
         Set ``record`` to False to skip the audit event for this decision.
+        ``trigger`` is recorded in the audit event to show what started it.
         """
 
         # Publish current reliability signals.
@@ -111,6 +113,7 @@ class ReliabilityController:
                 result,
                 self.audit_log_path,
                 policy_reason=policy_reason,
+                trigger=trigger,
             )
 
         return ControlDecision(

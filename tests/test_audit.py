@@ -123,3 +123,26 @@ def test_record_decision_includes_model_age(tmp_path):
 
     assert event["signals"]["model_age_days"] == 45.0
     assert event["signals"]["max_model_age_days"] == 30.0
+
+
+def test_record_decision_includes_trigger(tmp_path):
+    log_path = tmp_path / "decisions.jsonl"
+    result = ActionResult(
+        action=PolicyAction.KEEP,
+        status="NO_OP",
+        message="Current model remains active.",
+    )
+
+    record_decision(
+        ReliabilitySignals(),
+        PolicyAction.KEEP,
+        result,
+        log_path,
+        trigger="scheduled",
+    )
+    record_decision(ReliabilitySignals(), PolicyAction.KEEP, result, log_path)
+
+    events = [json.loads(line) for line in log_path.read_text().splitlines()]
+
+    assert [event["trigger"] for event in events] == ["scheduled", None]
+

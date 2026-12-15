@@ -284,3 +284,16 @@ def test_controller_can_skip_recording_a_decision(isolated_audit_log):
 
     assert decision.action == PolicyAction.RETRAIN
     assert not isolated_audit_log.exists()
+
+
+def test_controller_records_trigger(isolated_audit_log):
+    import json
+
+    ReliabilityController(executor=FakeExecutor()).evaluate_and_act(
+        ReliabilitySignals(),
+        trigger="request",
+    )
+
+    event = json.loads(isolated_audit_log.read_text())
+    assert event["trigger"] == "request"
+

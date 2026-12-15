@@ -499,7 +499,11 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     decision = ReliabilityController(
         executor=ActionExecutor(dry_run=True),
         audit_log_path=str(DECISION_LOG_PATH),
-    ).evaluate_and_act(snapshot.signals, record=record)
+    ).evaluate_and_act(
+        snapshot.signals,
+        record=record,
+        trigger="scheduled" if scheduled else "request",
+    )
     action, policy_reason = decision.action, decision.policy_reason
     update_monitoring_metrics(
         observation_count=len(production_data),

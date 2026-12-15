@@ -728,17 +728,20 @@ def scheduled_audit_service(client, tmp_path, monkeypatch):
         )
         assert response.status_code == 200
 
-    def recorded_reasons():
+    def recorded_events():
         import json
 
         if not decision_log_path.exists():
             return []
         return [
-            json.loads(line)["policy_reason"]
+            json.loads(line)
             for line in decision_log_path.read_text().splitlines()
         ]
 
-    return app_module, recorded_reasons
+    def recorded_reasons():
+        return [event["policy_reason"] for event in recorded_events()]
+
+    return app_module, recorded_reasons, recorded_events
 
 
 def test_scheduled_audit_records_only_changed_decisions(
@@ -747,7 +750,7 @@ def test_scheduled_audit_records_only_changed_decisions(
 ):
     import time
 
-    app_module, recorded_reasons = scheduled_audit_service
+    app_module, recorded_reasons, recorded_events = scheduled_audit_service
 
     for _ in range(3):
         app_module.evaluate_monitoring(scheduled=True)
@@ -773,7 +776,7 @@ def test_scheduled_audit_repeats_unchanged_decision_after_heartbeat(
 ):
     import time
 
-    app_module, recorded_reasons = scheduled_audit_service
+    app_module, recorded_reasons, recorded_events = scheduled_audit_service
 
     app_module.evaluate_monitoring(scheduled=True)
     key, _ = app_module._last_scheduled_audit
@@ -791,7 +794,7 @@ def test_zero_heartbeat_records_every_scheduled_decision(
     scheduled_audit_service,
     monkeypatch,
 ):
-    app_module, recorded_reasons = scheduled_audit_service
+    app_module, recorded_reasons, recorded_events = scheduled_audit_service
     monkeypatch.setattr(app_module, "MONITORING_AUDIT_HEARTBEAT_SECONDS", 0.0)
 
     for _ in range(3):
@@ -804,10 +807,15 @@ def test_requested_monitoring_is_always_audited(
     client,
     scheduled_audit_service,
 ):
-    app_module, recorded_reasons = scheduled_audit_service
+    app_module, recorded_reasons, recorded_events = scheduled_audit_service
 
     app_module.evaluate_monitoring(scheduled=True)
     for _ in range(2):
         assert client.get("/monitoring/drift").status_code == 200
 
     assert len(recorded_reasons()) == 3
+    assert [event["trigger"] for event in recorded_events()] == [
+        "scheduled",
+        "request",
+        "request",
+    ]

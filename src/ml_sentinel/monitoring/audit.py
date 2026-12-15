@@ -15,8 +15,13 @@ def record_decision(
     log_path: str | Path = "logs/decisions.jsonl",
     *,
     policy_reason: str | None = None,
+    trigger: str | None = None,
 ) -> None:
-    """Record a reliability decision as a JSON Lines event."""
+    """Record a reliability decision as a JSON Lines event.
+
+    ``trigger`` names what started the evaluation, such as ``"scheduled"``
+    or ``"request"``; it is ``None`` for direct controller calls.
+    """
 
     path = Path(log_path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -25,6 +30,7 @@ def record_decision(
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "action": action.value,
         "policy_reason": policy_reason,
+        "trigger": trigger,
         "status": result.status,
         "message": result.message,
         "signals": {
