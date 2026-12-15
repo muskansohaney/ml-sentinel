@@ -656,7 +656,7 @@ def test_app_lifespan_runs_scheduled_monitoring(client, monkeypatch):
     monkeypatch.setattr(
         app_module,
         "evaluate_monitoring",
-        lambda: calls.append(time.monotonic()),
+        lambda **kwargs: calls.append(kwargs),
     )
 
     with TestClient(app_module.app):
@@ -668,8 +668,146 @@ def test_app_lifespan_runs_scheduled_monitoring(client, monkeypatch):
     time.sleep(0.2)
 
     assert calls_at_shutdown >= 2
+    assert all(call == {"scheduled": True} for call in calls)
     assert len(calls) == calls_at_shutdown
     assert not any(
         thread.name == "ml-sentinel-monitoring" and thread.is_alive()
         for thread in __import__("threading").enumerate()
     )
+
+
+@pytest.fixture
+def scheduled_audit_service(client, tmp_path, monkeypatch):
+    """Serve 30 healthy labeled predictions with an isolated audit log."""
+
+    import time
+
+    import ml_sentinel.serving.app as app_module
+
+    class ConstantModel:
+        def predict(self, features):
+            return np.zeros(len(features), dtype=int)
+
+    reference = pd.DataFrame(
+        {
+            "temperature": np.linspace(48, 52, 200),
+            "pressure": np.linspace(96, 104, 200),
+            "vibration": np.linspace(0.45, 0.55, 200),
+            "load": np.linspace(45, 55, 200),
+        }
+    )
+    reference_path = tmp_path / "reference.csv"
+    reference.to_csv(reference_path, index=False)
+    decision_log_path = tmp_path / "decisions.jsonl"
+    monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
+    monkeypatch.setattr(app_module, "MODEL", ConstantModel())
+    monkeypatch.setattr(
+        app_module,
+        "MONITORING_DB_PATH",
+        tmp_path / "observations.sqlite3",
+    )
+    monkeypatch.setattr(app_module, "DECISION_LOG_PATH", decision_log_path)
+    monkeypatch.setattr(app_module, "_last_scheduled_audit", None)
+    monkeypatch.setattr(
+        app_module,
+        "MODEL_CREATED_AT_MS",
+        int((time.time() - 45 * 86_400) * 1000),
+    )
+
+    sample = reference.iloc[np.linspace(0, len(reference) - 1, 30).astype(int)]
+    for row in sample.itertuples(index=False):
+        response = client.post(
+            "/predict",
+            json={
+                "temperature": row.temperature,
+                "pressure": row.pressure,
+                "vibration": row.vibration,
+                "load": row.load,
+                "actual_target": 0,
+            },
+        )
+        assert response.status_code == 200
+
+    def recorded_reasons():
+        import json
+
+        if not decision_log_path.exists():
+            return []
+        return [
+            json.loads(line)["policy_reason"]
+            for line in decision_log_path.read_text().splitlines()
+        ]
+
+    return app_module, recorded_reasons
+
+
+def test_scheduled_audit_records_only_changed_decisions(
+    scheduled_audit_service,
+    monkeypatch,
+):
+    import time
+
+    app_module, recorded_reasons = scheduled_audit_service
+
+    for _ in range(3):
+        app_module.evaluate_monitoring(scheduled=True)
+    assert recorded_reasons() == ["model_age_above_threshold"]
+
+    monkeypatch.setattr(
+        app_module,
+        "MODEL_CREATED_AT_MS",
+        int((time.time() - 5 * 86_400) * 1000),
+    )
+    for _ in range(2):
+        app_module.evaluate_monitoring(scheduled=True)
+
+    assert recorded_reasons() == [
+        "model_age_above_threshold",
+        "no_reliability_threshold_breached",
+    ]
+
+
+def test_scheduled_audit_repeats_unchanged_decision_after_heartbeat(
+    scheduled_audit_service,
+    monkeypatch,
+):
+    import time
+
+    app_module, recorded_reasons = scheduled_audit_service
+
+    app_module.evaluate_monitoring(scheduled=True)
+    key, _ = app_module._last_scheduled_audit
+    monkeypatch.setattr(
+        app_module,
+        "_last_scheduled_audit",
+        (key, time.monotonic() - app_module.MONITORING_AUDIT_HEARTBEAT_SECONDS),
+    )
+    app_module.evaluate_monitoring(scheduled=True)
+
+    assert recorded_reasons() == ["model_age_above_threshold"] * 2
+
+
+def test_zero_heartbeat_records_every_scheduled_decision(
+    scheduled_audit_service,
+    monkeypatch,
+):
+    app_module, recorded_reasons = scheduled_audit_service
+    monkeypatch.setattr(app_module, "MONITORING_AUDIT_HEARTBEAT_SECONDS", 0.0)
+
+    for _ in range(3):
+        app_module.evaluate_monitoring(scheduled=True)
+
+    assert len(recorded_reasons()) == 3
+
+
+def test_requested_monitoring_is_always_audited(
+    client,
+    scheduled_audit_service,
+):
+    app_module, recorded_reasons = scheduled_audit_service
+
+    app_module.evaluate_monitoring(scheduled=True)
+    for _ in range(2):
+        assert client.get("/monitoring/drift").status_code == 200
+
+    assert len(recorded_reasons()) == 3

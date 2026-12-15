@@ -272,3 +272,15 @@ def test_controller_defaults_to_configured_audit_log(isolated_audit_log):
     assert controller.audit_log_path == isolated_audit_log
     assert len(isolated_audit_log.read_text().splitlines()) == 1
 
+
+
+def test_controller_can_skip_recording_a_decision(isolated_audit_log):
+    controller = ReliabilityController(executor=FakeExecutor())
+
+    decision = controller.evaluate_and_act(
+        ReliabilitySignals(model_quality=0.4),
+        record=False,
+    )
+
+    assert decision.action == PolicyAction.RETRAIN
+    assert not isolated_audit_log.exists()

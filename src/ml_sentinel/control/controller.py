@@ -51,8 +51,13 @@ class ReliabilityController:
     def evaluate_and_act(
         self,
         signals: ReliabilitySignals,
+        *,
+        record: bool = True,
     ) -> ControlDecision:
-        """Evaluate reliability signals, publish metrics, execute, and audit."""
+        """Evaluate reliability signals, publish metrics, execute, and audit.
+
+        Set ``record`` to False to skip the audit event for this decision.
+        """
 
         # Publish current reliability signals.
         DRIFT_DETECTED.set(
@@ -99,13 +104,14 @@ class ReliabilityController:
 
         result = self.executor.execute(action)
 
-        record_decision(
-            signals,
-            action,
-            result,
-            self.audit_log_path,
-            policy_reason=policy_reason,
-        )
+        if record:
+            record_decision(
+                signals,
+                action,
+                result,
+                self.audit_log_path,
+                policy_reason=policy_reason,
+            )
 
         return ControlDecision(
             action=action,

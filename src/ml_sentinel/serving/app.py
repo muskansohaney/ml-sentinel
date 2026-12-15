@@ -60,6 +60,7 @@ from ml_sentinel.monitoring.service import (
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.control.actions import ActionExecutor
 from ml_sentinel.control.controller import ReliabilityController
+from ml_sentinel.policy.engine import evaluate_policy_with_reason
 from ml_sentinel.registry.model_registry import MODEL_NAME, model_age_days
 
 
@@ -77,6 +78,12 @@ MODEL_REFRESH_INTERVAL_SECONDS = float(
 # Seconds between background monitoring evaluations; 0 disables them.
 MONITORING_INTERVAL_SECONDS = float(
     os.getenv("MONITORING_INTERVAL_SECONDS", "60")
+)
+
+# Scheduled evaluations repeat an unchanged decision in the audit log at
+# most once per heartbeat; 0 records every scheduled evaluation.
+MONITORING_AUDIT_HEARTBEAT_SECONDS = float(
+    os.getenv("MONITORING_AUDIT_HEARTBEAT_SECONDS", "3600")
 )
 
 logger = logging.getLogger(__name__)
@@ -333,13 +340,35 @@ def monitoring_drift():
 
 
 _evaluation_lock = threading.Lock()
+_last_scheduled_audit: tuple[tuple[str, str, str], float] | None = None
 
 
-def evaluate_monitoring() -> DriftMonitoringResponse:
+def evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     """Evaluate monitoring once; requests and the scheduler share this."""
 
     with _evaluation_lock:
-        return _evaluate_monitoring()
+        return _evaluate_monitoring(scheduled=scheduled)
+
+
+def _should_audit_scheduled_decision(key: tuple[str, str, str]) -> bool:
+    """Record a scheduled decision when it changes or the heartbeat is due.
+
+    Called while holding the evaluation lock.
+    """
+
+    global _last_scheduled_audit
+
+    now = time.monotonic()
+    if _last_scheduled_audit is not None:
+        last_key, last_recorded_at = _last_scheduled_audit
+        if (
+            key == last_key
+            and now - last_recorded_at < MONITORING_AUDIT_HEARTBEAT_SECONDS
+        ):
+            return False
+
+    _last_scheduled_audit = (key, now)
+    return True
 
 
 def start_scheduled_monitoring(
@@ -359,7 +388,11 @@ def start_scheduled_monitoring(
 
     worker = threading.Thread(
         target=run_scheduled_monitoring,
-        args=(stop_event, interval, lambda: evaluate_monitoring()),
+        args=(
+            stop_event,
+            interval,
+            lambda: evaluate_monitoring(scheduled=True),
+        ),
         name="ml-sentinel-monitoring",
         daemon=True,
     )
@@ -381,7 +414,7 @@ def run_scheduled_monitoring(
             logger.exception("Scheduled monitoring evaluation failed.")
 
 
-def _evaluate_monitoring() -> DriftMonitoringResponse:
+def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     model, model_version, model_created_at_ms = current_model()
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,
@@ -455,10 +488,18 @@ def _evaluate_monitoring() -> DriftMonitoringResponse:
     )
     # Route the decision through the dry-run controller so it is audited.
     # No retraining, rollback, or deployment action is performed.
+    record = True
+    if scheduled:
+        planned_action, planned_reason = evaluate_policy_with_reason(
+            snapshot.signals
+        )
+        record = _should_audit_scheduled_decision(
+            (planned_action.value, planned_reason, model_version)
+        )
     decision = ReliabilityController(
         executor=ActionExecutor(dry_run=True),
         audit_log_path=str(DECISION_LOG_PATH),
-    ).evaluate_and_act(snapshot.signals)
+    ).evaluate_and_act(snapshot.signals, record=record)
     action, policy_reason = decision.action, decision.policy_reason
     update_monitoring_metrics(
         observation_count=len(production_data),
