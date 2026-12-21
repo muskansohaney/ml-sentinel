@@ -36,11 +36,17 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             "PRAGMA table_info(prediction_observations)"
         )
     }
-    if "latency_ms" not in columns:
-        connection.execute(
-            "ALTER TABLE prediction_observations "
-            "ADD COLUMN latency_ms REAL"
-        )
+    added_columns = {
+        "latency_ms": "REAL",
+        "shadow_prediction": "INTEGER",
+        "shadow_model_version": "TEXT",
+    }
+    for column, column_type in added_columns.items():
+        if column not in columns:
+            connection.execute(
+                "ALTER TABLE prediction_observations "
+                f"ADD COLUMN {column} {column_type}"
+            )
 
 
 def record_prediction(
@@ -50,6 +56,9 @@ def record_prediction(
     actual_target: int | None,
     model_version: str,
     latency_ms: float | None = None,
+    *,
+    shadow_prediction: int | None = None,
+    shadow_model_version: str | None = None,
 ) -> None:
     missing_features = [
         column for column in FEATURE_COLUMNS if column not in features
@@ -60,7 +69,7 @@ def record_prediction(
     database_path = Path(database_path)
     database_path.parent.mkdir(parents=True, exist_ok=True)
 
-    placeholders = ", ".join("?" for _ in range(len(FEATURE_COLUMNS) + 4))
+    placeholders = ", ".join("?" for _ in range(len(FEATURE_COLUMNS) + 6))
     insert_columns = ", ".join(
         [
             *(f'"{column}"' for column in FEATURE_COLUMNS),
@@ -68,11 +77,20 @@ def record_prediction(
             "actual_target",
             "model_version",
             "latency_ms",
+            "shadow_prediction",
+            "shadow_model_version",
         ]
     )
     values = [float(features[column]) for column in FEATURE_COLUMNS]
     values.extend(
-        [prediction, actual_target, model_version, latency_ms]
+        [
+            prediction,
+            actual_target,
+            model_version,
+            latency_ms,
+            shadow_prediction,
+            shadow_model_version,
+        ]
     )
 
     with sqlite3.connect(database_path, timeout=10) as connection:
@@ -184,3 +202,54 @@ def load_recent_latency(
     p95 = latency_values[percentile_index]
 
     return float(average), float(p95)
+
+
+def load_shadow_comparison(
+    database_path: str | Path,
+    model_version: str,
+    shadow_model_version: str,
+    *,
+    limit: int = MAX_PRODUCTION_OBSERVATIONS,
+) -> tuple[QualitySnapshot, QualitySnapshot]:
+    """Return production and shadow quality on the same labeled requests.
+
+    Only recent requests served by ``model_version`` that were also scored
+    by ``shadow_model_version`` and have a known target are compared.
+    """
+
+    if limit < 1:
+        raise ValueError("Observation limit must be at least one.")
+
+    database_path = Path(database_path)
+    if not database_path.exists():
+        return QualitySnapshot(), QualitySnapshot()
+
+    with sqlite3.connect(database_path, timeout=10) as connection:
+        _ensure_schema(connection)
+        rows = connection.execute(
+            """
+            SELECT prediction, shadow_prediction, actual_target
+            FROM prediction_observations
+            WHERE model_version = ?
+              AND shadow_model_version = ?
+              AND shadow_prediction IS NOT NULL
+              AND actual_target IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (model_version, shadow_model_version, limit),
+        ).fetchall()
+
+    production_correct = sum(1 for row in rows if row[0] == row[2])
+    shadow_correct = sum(1 for row in rows if row[1] == row[2])
+
+    return (
+        QualitySnapshot(
+            correct=production_correct,
+            incorrect=len(rows) - production_correct,
+        ),
+        QualitySnapshot(
+            correct=shadow_correct,
+            incorrect=len(rows) - shadow_correct,
+        ),
+    )

@@ -50,6 +50,7 @@ from ml_sentinel.monitoring.metrics import (
 from ml_sentinel.monitoring.observations import (
     MAX_PRODUCTION_OBSERVATIONS,
     MIN_PRODUCTION_OBSERVATIONS,
+    load_shadow_comparison,
     load_recent_predictions,
     load_recent_latency,
     record_prediction,
@@ -59,6 +60,7 @@ from ml_sentinel.monitoring.service import (
 )
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.control.actions import ActionExecutor
+from ml_sentinel.control.canary import evaluate_canary
 from ml_sentinel.control.controller import ReliabilityController
 from ml_sentinel.policy.engine import evaluate_policy_with_reason
 from ml_sentinel.registry.model_registry import MODEL_NAME, model_age_days
@@ -85,6 +87,12 @@ MONITORING_INTERVAL_SECONDS = float(
 MONITORING_AUDIT_HEARTBEAT_SECONDS = float(
     os.getenv("MONITORING_AUDIT_HEARTBEAT_SECONDS", "3600")
 )
+
+# Maximum accuracy drop the shadow canary tolerates before blocking a
+# candidate; healthy retrained models differ by about one point.
+SHADOW_CANARY_THRESHOLD = float(os.getenv("SHADOW_CANARY_THRESHOLD", "0.02"))
+
+CANDIDATE_ALIAS = "candidate"
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +138,15 @@ class FeatureDriftResponse(BaseModel):
     drift_threshold: float
 
 
+class ShadowCanaryResponse(BaseModel):
+    candidate_version: str
+    labeled_count: int
+    production_accuracy: float | None
+    candidate_accuracy: float | None
+    threshold: float
+    decision: str
+
+
 class DriftMonitoringResponse(BaseModel):
     monitoring_status: str
     observation_count: int
@@ -149,6 +166,7 @@ class DriftMonitoringResponse(BaseModel):
     policy_reason: str | None
     features: dict[str, FeatureDriftResponse]
     prediction_drift: dict[str, float | bool | None]
+    shadow_canary: ShadowCanaryResponse | None = None
 
 
 def load_model():
@@ -180,19 +198,47 @@ def load_model():
 
 MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS = load_model()
 
+
+def load_candidate_model():
+    """Load the model assigned to the candidate alias, if there is one."""
+
+    try:
+        candidate_version = mlflow.MlflowClient().get_model_version_by_alias(
+            name=MODEL_NAME,
+            alias=CANDIDATE_ALIAS,
+        )
+    except Exception:
+        return None, None
+
+    version = str(candidate_version.version)
+    try:
+        model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version}")
+    except Exception:
+        logger.warning(
+            "Could not load candidate model version %s; shadow scoring is off.",
+            version,
+            exc_info=True,
+        )
+        return None, None
+
+    return model, version
+
+
+CANDIDATE_MODEL, CANDIDATE_VERSION = load_candidate_model()
+
 _model_lock = threading.Lock()
 _last_model_check = time.monotonic()
 
 
 def refresh_model_if_alias_changed() -> bool:
-    """Reload the served model when the production alias has moved.
+    """Reload served models when the production or candidate alias moves.
 
     The registry is checked at most once per refresh interval. If the
-    check or the load fails, the current model keeps serving. The alias
-    is only read, never changed.
+    production check or load fails, the current model keeps serving. Aliases
+    are only read, never changed. Returns whether production was reloaded.
     """
 
-    global MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS, _last_model_check
+    global _last_model_check
 
     with _model_lock:
         now = time.monotonic()
@@ -200,36 +246,76 @@ def refresh_model_if_alias_changed() -> bool:
             return False
         _last_model_check = now
 
-        try:
-            production_version = mlflow.MlflowClient().get_model_version_by_alias(
-                name=MODEL_NAME,
-                alias="production",
-            )
-            version = str(production_version.version)
-            if version == MODEL_VERSION:
-                return False
+        production_reloaded = _refresh_production_model()
+        _refresh_candidate_model()
+        return production_reloaded
 
-            model = mlflow.sklearn.load_model(
-                f"models:/{MODEL_NAME}/{version}"
-            )
-        except Exception:
-            logger.warning(
-                "Could not refresh the production model; "
-                "continuing to serve version %s.",
-                MODEL_VERSION,
-                exc_info=True,
-            )
+
+def _refresh_production_model() -> bool:
+    global MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS
+
+    try:
+        production_version = mlflow.MlflowClient().get_model_version_by_alias(
+            name=MODEL_NAME,
+            alias="production",
+        )
+        version = str(production_version.version)
+        if version == MODEL_VERSION:
             return False
 
-        logger.info(
-            "Production alias moved from version %s to %s; reloaded model.",
+        model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version}")
+    except Exception:
+        logger.warning(
+            "Could not refresh the production model; "
+            "continuing to serve version %s.",
             MODEL_VERSION,
-            version,
+            exc_info=True,
         )
-        MODEL = model
-        MODEL_VERSION = version
-        MODEL_CREATED_AT_MS = production_version.creation_timestamp
-        return True
+        return False
+
+    logger.info(
+        "Production alias moved from version %s to %s; reloaded model.",
+        MODEL_VERSION,
+        version,
+    )
+    MODEL = model
+    MODEL_VERSION = version
+    MODEL_CREATED_AT_MS = production_version.creation_timestamp
+    return True
+
+
+def _refresh_candidate_model() -> None:
+    global CANDIDATE_MODEL, CANDIDATE_VERSION
+
+    try:
+        candidate_version = mlflow.MlflowClient().get_model_version_by_alias(
+            name=MODEL_NAME,
+            alias=CANDIDATE_ALIAS,
+        )
+    except Exception:
+        # A missing alias means there is no candidate to shadow.
+        if CANDIDATE_VERSION is not None:
+            logger.info("Candidate alias removed; shadow scoring is off.")
+        CANDIDATE_MODEL, CANDIDATE_VERSION = None, None
+        return
+
+    version = str(candidate_version.version)
+    if version == CANDIDATE_VERSION:
+        return
+
+    try:
+        model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version}")
+    except Exception:
+        logger.warning(
+            "Could not load candidate model version %s; shadow scoring is off.",
+            version,
+            exc_info=True,
+        )
+        CANDIDATE_MODEL, CANDIDATE_VERSION = None, None
+        return
+
+    logger.info("Shadow scoring candidate model version %s.", version)
+    CANDIDATE_MODEL, CANDIDATE_VERSION = model, version
 
 
 def current_model():
@@ -238,6 +324,60 @@ def current_model():
     refresh_model_if_alias_changed()
     with _model_lock:
         return MODEL, MODEL_VERSION, MODEL_CREATED_AT_MS
+
+
+def current_candidate():
+    """Return the shadow candidate model and version, if one is loaded."""
+
+    with _model_lock:
+        return CANDIDATE_MODEL, CANDIDATE_VERSION
+
+
+def shadow_predict(candidate_model, features: pd.DataFrame) -> int | None:
+    """Score the candidate without letting its failures affect serving."""
+
+    try:
+        return int(candidate_model.predict(features)[0])
+    except Exception:
+        logger.warning("Shadow candidate prediction failed.", exc_info=True)
+        return None
+
+
+def build_shadow_canary(
+    model_version: str,
+    candidate_version: str | None,
+) -> ShadowCanaryResponse | None:
+    """Compare production and candidate on the same labeled requests."""
+
+    if candidate_version is None:
+        return None
+
+    production_quality, candidate_quality = load_shadow_comparison(
+        MONITORING_DB_PATH,
+        model_version,
+        candidate_version,
+        limit=MAX_PRODUCTION_OBSERVATIONS,
+    )
+    labeled_count = production_quality.correct + production_quality.incorrect
+
+    if labeled_count < MIN_PRODUCTION_OBSERVATIONS:
+        decision = "INSUFFICIENT_DATA"
+    else:
+        decision = evaluate_canary(
+            candidate_version=candidate_version,
+            candidate_metric=candidate_quality.accuracy,
+            baseline_metric=production_quality.accuracy,
+            threshold=SHADOW_CANARY_THRESHOLD,
+        ).decision
+
+    return ShadowCanaryResponse(
+        candidate_version=candidate_version,
+        labeled_count=labeled_count,
+        production_accuracy=production_quality.accuracy,
+        candidate_accuracy=candidate_quality.accuracy,
+        threshold=SHADOW_CANARY_THRESHOLD,
+        decision=decision,
+    )
 
 
 @app.get("/health")
@@ -416,6 +556,8 @@ def run_scheduled_monitoring(
 
 def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     model, model_version, model_created_at_ms = current_model()
+    _, candidate_version = current_candidate()
+    shadow_canary = build_shadow_canary(model_version, candidate_version)
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,
         model_version,
@@ -468,6 +610,7 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
                 "drift_score": None,
                 "drift_threshold": 0.1,
             },
+            shadow_canary=shadow_canary,
         )
 
     reference_data = pd.read_csv(REFERENCE_DATA_PATH)
@@ -543,12 +686,16 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
             for name, details in snapshot.feature_drift.items()
         },
         prediction_drift=snapshot.prediction_drift,
+        shadow_canary=shadow_canary,
     )
 
 
 @app.post("/predict", response_model=PredictionResponse)
 def predict(request: PredictionRequest):
     model, model_version, _ = current_model()
+    candidate_model, candidate_version = current_candidate()
+    if candidate_version == model_version:
+        candidate_model, candidate_version = None, None
     start_time = time.perf_counter()
 
     try:
@@ -565,6 +712,14 @@ def predict(request: PredictionRequest):
 
         prediction = int(model.predict(features)[0])
         latency_seconds = time.perf_counter() - start_time
+
+        # Shadow scoring runs after production latency is measured and
+        # never changes the response.
+        shadow_prediction = (
+            None
+            if candidate_model is None
+            else shadow_predict(candidate_model, features)
+        )
         record_prediction(
             MONITORING_DB_PATH,
             features.iloc[0].to_dict(),
@@ -572,6 +727,10 @@ def predict(request: PredictionRequest):
             request.actual_target,
             model_version,
             latency_ms=latency_seconds * 1000,
+            shadow_prediction=shadow_prediction,
+            shadow_model_version=(
+                None if shadow_prediction is None else candidate_version
+            ),
         )
         if request.actual_target is not None:
             result = (

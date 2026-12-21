@@ -112,3 +112,80 @@ def test_load_recent_latency_returns_average_and_p95(tmp_path):
 
     assert average == 300.0
     assert p95 == 600.0
+
+
+def test_shadow_comparison_uses_matching_labeled_requests(tmp_path):
+    from ml_sentinel.monitoring.observations import load_shadow_comparison
+
+    database_path = tmp_path / "observations.sqlite3"
+    features = {
+        "temperature": 50.0,
+        "pressure": 100.0,
+        "vibration": 0.5,
+        "load": 70.0,
+    }
+    # (prediction, actual, shadow prediction, shadow version)
+    rows = [
+        (1, 1, 1, "2"),
+        (1, 1, 0, "2"),
+        (0, 1, 1, "2"),
+        (1, None, 0, "2"),  # unlabeled: excluded
+        (1, 1, 0, "3"),  # other candidate: excluded
+        (1, 1, None, None),  # not shadow scored: excluded
+    ]
+    for prediction, actual, shadow, shadow_version in rows:
+        record_prediction(
+            database_path,
+            features,
+            prediction,
+            actual,
+            "1",
+            shadow_prediction=shadow,
+            shadow_model_version=shadow_version,
+        )
+
+    production, shadow = load_shadow_comparison(database_path, "1", "2")
+
+    assert (production.correct, production.incorrect) == (2, 1)
+    assert (shadow.correct, shadow.incorrect) == (2, 1)
+
+
+def test_older_database_gains_shadow_columns(tmp_path):
+    import sqlite3
+
+    database_path = tmp_path / "observations.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE prediction_observations (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                "temperature" REAL NOT NULL,
+                "pressure" REAL NOT NULL,
+                "vibration" REAL NOT NULL,
+                "load" REAL NOT NULL,
+                prediction INTEGER NOT NULL,
+                actual_target INTEGER,
+                model_version TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+
+    record_prediction(
+        database_path,
+        {"temperature": 50.0, "pressure": 100.0, "vibration": 0.5, "load": 70.0},
+        1,
+        1,
+        "1",
+        shadow_prediction=0,
+        shadow_model_version="2",
+    )
+
+    with sqlite3.connect(database_path) as connection:
+        columns = {
+            row[1]
+            for row in connection.execute(
+                "PRAGMA table_info(prediction_observations)"
+            )
+        }
+    assert {"latency_ms", "shadow_prediction", "shadow_model_version"} <= columns

@@ -608,7 +608,8 @@ def test_registry_is_checked_at_most_once_per_interval(
     for _ in range(3):
         app_module.refresh_model_if_alias_changed()
 
-    assert len(calls) == 1
+    # One refresh checks each alias once, however many requests arrive.
+    assert [call["alias"] for call in calls] == ["production", "candidate"]
 
 
 
@@ -819,3 +820,160 @@ def test_requested_monitoring_is_always_audited(
         "request",
         "request",
     ]
+
+
+class _ConstantPredictor:
+    def __init__(self, value):
+        self.value = value
+
+    def predict(self, features):
+        return np.full(len(features), self.value, dtype=int)
+
+
+class _FailingPredictor:
+    def predict(self, features):
+        raise RuntimeError("candidate is broken")
+
+
+@pytest.fixture
+def shadow_service(client, tmp_path, monkeypatch):
+    """Serve a production model that always predicts 0, with a fresh store."""
+
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "MODEL", _ConstantPredictor(0))
+    monkeypatch.setattr(
+        app_module,
+        "MONITORING_DB_PATH",
+        tmp_path / "observations.sqlite3",
+    )
+    monkeypatch.setattr(
+        app_module,
+        "DECISION_LOG_PATH",
+        tmp_path / "decisions.jsonl",
+    )
+    reference_path = tmp_path / "reference.csv"
+    pd.DataFrame(
+        {
+            "temperature": np.linspace(48, 52, 200),
+            "pressure": np.linspace(96, 104, 200),
+            "vibration": np.linspace(0.45, 0.55, 200),
+            "load": np.linspace(45, 55, 200),
+        }
+    ).to_csv(reference_path, index=False)
+    monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
+
+    def use_candidate(model, version):
+        monkeypatch.setattr(app_module, "CANDIDATE_MODEL", model)
+        monkeypatch.setattr(app_module, "CANDIDATE_VERSION", version)
+
+    def serve_labeled(count=30):
+        predictions = []
+        for index in range(count):
+            response = client.post(
+                "/predict",
+                json={
+                    "temperature": 48 + 4 * index / count,
+                    "pressure": 96 + 8 * index / count,
+                    "vibration": 0.45 + 0.1 * index / count,
+                    "load": 45 + 10 * index / count,
+                    "actual_target": 0,
+                },
+            )
+            assert response.status_code == 200
+            predictions.append(response.json()["prediction"])
+        return predictions
+
+    return use_candidate, serve_labeled
+
+
+def test_shadow_canary_blocks_worse_candidate(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_ConstantPredictor(1), "99")
+
+    predictions = serve_labeled()
+    shadow = client.get("/monitoring/drift").json()["shadow_canary"]
+
+    assert set(predictions) == {0}  # responses still come from production
+    assert shadow == {
+        "candidate_version": "99",
+        "labeled_count": 30,
+        "production_accuracy": 1.0,
+        "candidate_accuracy": 0.0,
+        "threshold": 0.02,
+        "decision": "BLOCK",
+    }
+
+
+def test_shadow_canary_promotes_equal_candidate(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_ConstantPredictor(0), "99")
+
+    serve_labeled()
+    shadow = client.get("/monitoring/drift").json()["shadow_canary"]
+
+    assert shadow["decision"] == "PROMOTE"
+    assert shadow["candidate_accuracy"] == 1.0
+
+
+def test_shadow_canary_needs_enough_labeled_requests(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_ConstantPredictor(1), "99")
+
+    serve_labeled(count=10)
+    shadow = client.get("/monitoring/drift").json()["shadow_canary"]
+
+    assert shadow["labeled_count"] == 10
+    assert shadow["decision"] == "INSUFFICIENT_DATA"
+
+
+def test_failing_candidate_does_not_affect_serving(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_FailingPredictor(), "99")
+
+    predictions = serve_labeled()
+    shadow = client.get("/monitoring/drift").json()["shadow_canary"]
+
+    assert set(predictions) == {0}
+    assert shadow["labeled_count"] == 0
+    assert shadow["decision"] == "INSUFFICIENT_DATA"
+
+
+def test_no_candidate_means_no_shadow_canary(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(None, None)
+
+    serve_labeled()
+
+    assert client.get("/monitoring/drift").json()["shadow_canary"] is None
+
+
+def test_service_follows_candidate_alias(
+    client,
+    isolated_serving_model,
+    monkeypatch,
+):
+    app_module, registry = isolated_serving_model
+    monkeypatch.setattr(app_module, "CANDIDATE_MODEL", None)
+    monkeypatch.setattr(app_module, "CANDIDATE_VERSION", None)
+    candidate = _register_production_candidate(registry)
+
+    registry.set_registered_model_alias(
+        name="ml-sentinel-model",
+        alias="candidate",
+        version=candidate.version,
+    )
+    try:
+        app_module.refresh_model_if_alias_changed()
+        assert app_module.CANDIDATE_VERSION == str(candidate.version)
+        assert app_module.CANDIDATE_MODEL is not None
+    finally:
+        registry.delete_registered_model_alias(
+            name="ml-sentinel-model",
+            alias="candidate",
+        )
+
+    app_module.refresh_model_if_alias_changed()
+    assert app_module.CANDIDATE_VERSION is None
+    assert app_module.CANDIDATE_MODEL is None
+

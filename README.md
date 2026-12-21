@@ -70,7 +70,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 
 ### Reliability
 - A prioritized policy engine with stable reason codes (see [Reliability Policy](#reliability-policy))
-- Canary evaluation of candidate models
+- Canary evaluation of candidate models, including shadow scoring on live requests
 - Model health scoring
 - Suspected training-serving skew detection
 - Audit events for every controller decision, including live monitoring
@@ -105,7 +105,7 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- Live traffic splitting between model versions; canary checks compare models on the same data instead
+- Live traffic splitting, where a candidate serves some responses; the shadow canary scores a candidate on live requests without serving its predictions
 - An adapter for an external deployment platform
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
@@ -225,6 +225,12 @@ The API also runs the same evaluation in the background every `MONITORING_INTERV
 To limit audit log growth, a scheduled evaluation is recorded only when its action, reason code, or model version differs from the last scheduled decision recorded, or when `MONITORING_AUDIT_HEARTBEAT_SECONDS` (3600 by default) has passed since then. A steady system therefore adds about 24 scheduled audit events per day instead of one per evaluation; set the heartbeat to `0` to record every scheduled evaluation. Metrics are still updated on every evaluation, and decisions requested through `/monitoring/drift` are always recorded.
 
 Reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision.
+
+## Shadow Canary
+
+When the MLflow registry assigns the `candidate` alias to a model version, the API loads that model alongside production and follows the alias on the same refresh check as `production`. Each `/predict` request is also scored by the candidate after the production prediction and its latency are measured; responses always come from production, and a candidate failure is logged without affecting the request. Shadow predictions are stored with the request in `logs/monitoring.sqlite3`.
+
+`/monitoring/drift` includes a `shadow_canary` section comparing production and candidate accuracy on the same recent labeled requests. With fewer than 30 such requests the decision is `INSUFFICIENT_DATA`; otherwise canary evaluation returns `PROMOTE` or `BLOCK`, allowing the candidate to trail production by up to `SHADOW_CANARY_THRESHOLD` (0.02 by default, about the difference between healthy retrained models). The section is `null` when no candidate is assigned. The shadow canary only reports: it does not promote the candidate, change any alias, or affect the reliability policy or audit log.
 
 ## Reliability Policy
 
