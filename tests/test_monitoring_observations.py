@@ -189,3 +189,31 @@ def test_older_database_gains_shadow_columns(tmp_path):
             )
         }
     assert {"latency_ms", "shadow_prediction", "shadow_model_version"} <= columns
+
+
+def test_observation_store_closes_its_connections(tmp_path, monkeypatch):
+    import sqlite3
+
+    import ml_sentinel.monitoring.observations as observations
+
+    opened = []
+    real_connect = sqlite3.connect
+
+    def tracking_connect(*args, **kwargs):
+        connection = real_connect(*args, **kwargs)
+        opened.append(connection)
+        return connection
+
+    monkeypatch.setattr(observations.sqlite3, "connect", tracking_connect)
+    database_path = tmp_path / "observations.sqlite3"
+    features = {column: 1.0 for column in observations.FEATURE_COLUMNS}
+
+    observations.record_prediction(database_path, features, 1, 1, "1", 2.0)
+    observations.load_recent_predictions(database_path, "1")
+    observations.load_recent_latency(database_path, "1")
+    observations.load_shadow_comparison(database_path, "1", "2")
+
+    assert len(opened) == 4
+    for connection in opened:
+        with pytest.raises(sqlite3.ProgrammingError):
+            connection.execute("SELECT 1")

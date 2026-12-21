@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -11,6 +13,22 @@ from ml_sentinel.monitoring.signals import QualitySnapshot
 
 MAX_PRODUCTION_OBSERVATIONS = 1000
 MIN_PRODUCTION_OBSERVATIONS = 30
+
+
+@contextmanager
+def _connect(database_path: Path) -> Iterator[sqlite3.Connection]:
+    """Open a connection, commit or roll back, and always close it.
+
+    ``sqlite3.Connection`` used as a context manager only ends the
+    transaction; it leaves the connection open.
+    """
+
+    connection = sqlite3.connect(database_path, timeout=10)
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
 
 
 def _ensure_schema(connection: sqlite3.Connection) -> None:
@@ -93,7 +111,7 @@ def record_prediction(
         ]
     )
 
-    with sqlite3.connect(database_path, timeout=10) as connection:
+    with _connect(database_path) as connection:
         _ensure_schema(connection)
         connection.execute(
             f"""
@@ -131,7 +149,7 @@ def load_recent_predictions(
         return pd.DataFrame(columns=columns), QualitySnapshot()
 
     feature_names = ", ".join(f'"{column}"' for column in FEATURE_COLUMNS)
-    with sqlite3.connect(database_path, timeout=10) as connection:
+    with _connect(database_path) as connection:
         _ensure_schema(connection)
         rows = connection.execute(
             f"""
@@ -177,7 +195,7 @@ def load_recent_latency(
     if not database_path.exists():
         return None, None
 
-    with sqlite3.connect(database_path, timeout=10) as connection:
+    with _connect(database_path) as connection:
         _ensure_schema(connection)
         rows = connection.execute(
             """
@@ -224,7 +242,7 @@ def load_shadow_comparison(
     if not database_path.exists():
         return QualitySnapshot(), QualitySnapshot()
 
-    with sqlite3.connect(database_path, timeout=10) as connection:
+    with _connect(database_path) as connection:
         _ensure_schema(connection)
         rows = connection.execute(
             """
