@@ -214,6 +214,8 @@ docker build --tag ml-sentinel:local .
 
 The test suite includes a local MLflow acceptance path that trains and registers a model in a temporary SQLite store, serves predictions, and evaluates monitoring. It does not access AWS or promote a model outside its isolated test registry.
 
+`pytest.ini` filters a few known warnings from third-party libraries, so a clean run reports no warnings. A warning that appears points at new project code or a dependency change and is worth checking.
+
 `requirements.txt` contains runtime dependencies; `requirements-dev.txt` adds test dependencies. The serving container expects a reachable MLflow tracking store with a model assigned to the `production` alias. Configure `MLFLOW_TRACKING_URI` for that store when running the image. The API checks the `production` alias at most once every `MODEL_REFRESH_INTERVAL_SECONDS` (60 by default) when requests arrive and reloads the model if the alias has moved; if the registry is unavailable it keeps serving the current version. The API never changes the alias; building the image does not provision or modify a model registry.
 
 ## Drift Monitoring API

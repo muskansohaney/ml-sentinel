@@ -55,7 +55,7 @@ def client(tmp_path_factory):
     )
 
     model = LogisticRegression(random_state=42)
-    model.fit(X, y)
+    model.fit(pd.DataFrame(X, columns=FEATURE_COLUMNS), y)
 
     with mlflow.start_run() as run:
         mlflow.sklearn.log_model(
@@ -481,7 +481,9 @@ def _register_production_candidate(registry):
     )
     with mlflow.start_run() as run:
         mlflow.sklearn.log_model(
-            LogisticRegression(random_state=7).fit(X, y),
+            LogisticRegression(random_state=7).fit(
+                pd.DataFrame(X, columns=FEATURE_COLUMNS), y
+            ),
             name="model",
         )
     return mlflow.register_model(
