@@ -8,7 +8,9 @@ from ml_sentinel.control.promotion import (
     PromotionResult,
     validate_and_promote,
 )
-from ml_sentinel.models.train import train_and_register
+from ml_sentinel.data.loader import load_dataset
+from ml_sentinel.models.train import split_dataset, train_and_register
+from ml_sentinel.models.validation import DEFAULT_VALIDATION_METRIC
 from ml_sentinel.registry.model_registry import (
     get_production_version,
 )
@@ -25,11 +27,14 @@ class SelfHealingResult:
 def retrain_and_validate(
     training_data_path: str | Path,
     model_output_path: str | Path = "models/model.joblib",
-    metric_name: str = "f1",
+    metric_name: str = DEFAULT_VALIDATION_METRIC,
 ) -> SelfHealingResult:
     """
     Train a candidate model, compare it with the current model,
     and promote it only when validation approves it.
+
+    Both models are scored on the validation rows the training run held
+    out, so the candidate has not seen them.
     """
 
     current_version = get_production_version()
@@ -40,6 +45,7 @@ def retrain_and_validate(
     )
 
     candidate_version = training_result["model_version"]
+    _, validation_data = split_dataset(load_dataset(training_data_path))
 
     promotion_result = validate_and_promote(
         candidate_version=candidate_version,
@@ -49,6 +55,7 @@ def retrain_and_validate(
             else None
         ),
         metric_name=metric_name,
+        evaluation_data=validation_data,
     )
 
     return SelfHealingResult(

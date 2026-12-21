@@ -24,6 +24,25 @@ from ml_sentinel.models.training import (
 from ml_sentinel.registry.model_registry import MODEL_NAME
 
 
+VALIDATION_FRACTION = 0.2
+SPLIT_RANDOM_STATE = 42
+
+
+def split_dataset(dataset):
+    """Split a labeled dataset into training and validation parts.
+
+    The split is reproducible, so promotion can evaluate models on the
+    same validation rows a training run held out.
+    """
+
+    return train_test_split(
+        dataset,
+        test_size=VALIDATION_FRACTION,
+        random_state=SPLIT_RANDOM_STATE,
+        stratify=dataset[TARGET_COLUMN],
+    )
+
+
 def train_and_register(
     data_path: str | Path,
     output_path: str | Path = "models/model.joblib",
@@ -46,12 +65,7 @@ def train_and_register(
 
     print("[2/6] Splitting dataset...", flush=True)
 
-    train_data, validation_data = train_test_split(
-        dataset,
-        test_size=0.2,
-        random_state=42,
-        stratify=dataset[TARGET_COLUMN],
-    )
+    train_data, validation_data = split_dataset(dataset)
 
     print("[3/6] Starting MLflow run...", flush=True)
 

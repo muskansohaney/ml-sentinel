@@ -174,6 +174,12 @@ Additional technologies will only be introduced when they solve a clearly define
 
 Training now runs stratified five-fold cross-validation on the training split and logs each metric's mean and standard deviation to MLflow. The existing holdout validation metrics remain separate and unchanged.
 
+Holdout metrics include balanced accuracy, the mean of each class's recall. A model that predicts one class for everything scores 0.5 on it, however imbalanced the data.
+
+### Promotion Validation
+
+Automatic retraining scores the candidate and the current production model on the same rows: the 20% validation split the new training run held out, which the candidate has not seen. The candidate is promoted only when its balanced accuracy is at least the current model's. Metrics that each version logged at training time are not compared, because each was measured on that version's own validation data. Production version 4 showed why: it predicted class 1 for every request, and its logged F1 of 0.95 on mostly class-1 data beat a retrained model's 0.45, so the old check blocked a fix that the shared-data check accepts (balanced accuracy 0.585 against 0.500). Comparing logged metrics is still available by calling `validate_and_promote` without evaluation data.
+
 An optional benchmark compares the logistic-regression baseline with CPU-only XGBoost and LightGBM candidates using the same folds. Logistic regression remains the default; benchmarking does not register or promote the candidates.
 
 LightGBM is included in `requirements-dev.txt` and imported only when its benchmark candidate is built, so baseline training does not require it.

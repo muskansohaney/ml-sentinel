@@ -2,9 +2,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import pandas as pd
+
 from ml_sentinel.control.canary import evaluate_canary
 from ml_sentinel.models.validation import (
+    DEFAULT_VALIDATION_METRIC,
     ValidationResult,
+    validate_on_dataset,
     validate_registered_models,
 )
 from ml_sentinel.registry.model_registry import promote_model
@@ -23,8 +27,9 @@ class PromotionResult:
 def validate_and_promote(
     candidate_version: str,
     current_version: str | None,
-    metric_name: str = "f1",
+    metric_name: str = DEFAULT_VALIDATION_METRIC,
     canary_threshold: float = 0.0,
+    evaluation_data: pd.DataFrame | None = None,
 ) -> PromotionResult:
     """
     Validate a candidate model, evaluate it in canary mode,
@@ -34,11 +39,21 @@ def validate_and_promote(
     degradation relative to the current production model.
     """
 
-    validation = validate_registered_models(
-        candidate_version=candidate_version,
-        current_version=current_version,
-        metric_name=metric_name,
-    )
+    # With evaluation data, both models are scored on the same rows.
+    # Without it, the metrics each version logged are compared.
+    if evaluation_data is not None:
+        validation = validate_on_dataset(
+            candidate_version=candidate_version,
+            current_version=current_version,
+            evaluation_data=evaluation_data,
+            metric_name=metric_name,
+        )
+    else:
+        validation = validate_registered_models(
+            candidate_version=candidate_version,
+            current_version=current_version,
+            metric_name=metric_name,
+        )
 
     # No current production model exists.
     # The first valid candidate can be promoted directly.

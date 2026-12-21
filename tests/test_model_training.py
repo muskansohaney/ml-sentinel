@@ -71,6 +71,7 @@ def test_evaluate_model():
 
     expected_metrics = {
         "accuracy",
+        "balanced_accuracy",
         "precision",
         "recall",
         "f1",

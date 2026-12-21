@@ -63,6 +63,7 @@ def test_validate_and_promote_promotes_better_candidate(mlflow_client):
     result = validate_and_promote(
         candidate_version=str(candidate.version),
         current_version=str(current.version),
+        metric_name="f1",
     )
 
     assert result.decision == "PROMOTE"
@@ -95,6 +96,7 @@ def test_validate_and_promote_blocks_worse_candidate(mlflow_client):
     result = validate_and_promote(
         candidate_version=str(candidate.version),
         current_version=str(current.version),
+        metric_name="f1",
     )
 
     assert result.decision == "BLOCK"
@@ -125,6 +127,7 @@ def test_validate_and_promote_allows_canary_within_threshold(mlflow_client):
         candidate_version=str(candidate.version),
         current_version=str(current.version),
         canary_threshold=0.02,
+        metric_name="f1",
     )
 
     assert result.decision == "PROMOTE"
@@ -157,6 +160,7 @@ def test_validate_and_promote_blocks_canary_beyond_threshold(mlflow_client):
         candidate_version=str(candidate.version),
         current_version=str(current.version),
         canary_threshold=0.02,
+        metric_name="f1",
     )
 
     assert result.decision == "BLOCK"

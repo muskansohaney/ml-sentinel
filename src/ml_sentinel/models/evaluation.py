@@ -4,6 +4,7 @@ import pandas as pd
 from sklearn.base import BaseEstimator
 from sklearn.metrics import (
     accuracy_score,
+    balanced_accuracy_score,
     f1_score,
     make_scorer,
     precision_score,
@@ -66,6 +67,9 @@ def evaluate_model(
 
     return {
         "accuracy": accuracy_score(y, predictions),
+        # Scores a model that predicts one class for everything at 0.5,
+        # whatever the class balance.
+        "balanced_accuracy": balanced_accuracy_score(y, predictions),
         "precision": precision_score(
             y,
             predictions,

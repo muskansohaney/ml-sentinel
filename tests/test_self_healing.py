@@ -1,3 +1,4 @@
+from ml_sentinel.data.generator import generate_data
 from ml_sentinel.control.self_healing import retrain_and_validate
 from ml_sentinel.models.validation import ValidationResult
 from ml_sentinel.control.promotion import PromotionResult
@@ -43,12 +44,15 @@ def test_retrain_and_validate_promotes_better_candidate(
 
     monkeypatch.setattr(
         "ml_sentinel.control.self_healing.validate_and_promote",
-        lambda candidate_version, current_version, metric_name:
+        lambda candidate_version, current_version, metric_name, evaluation_data:
             promotion_result,
     )
 
+    training_data_path = tmp_path / "production.csv"
+    generate_data(n_samples=100, seed=1).to_csv(training_data_path, index=False)
+
     result = retrain_and_validate(
-        training_data_path=tmp_path / "production.csv",
+        training_data_path=training_data_path,
     )
 
     assert result.training["model_version"] == "5"
@@ -96,12 +100,15 @@ def test_retrain_and_validate_blocks_worse_candidate(
 
     monkeypatch.setattr(
         "ml_sentinel.control.self_healing.validate_and_promote",
-        lambda candidate_version, current_version, metric_name:
+        lambda candidate_version, current_version, metric_name, evaluation_data:
             promotion_result,
     )
 
+    training_data_path = tmp_path / "production.csv"
+    generate_data(n_samples=100, seed=1).to_csv(training_data_path, index=False)
+
     result = retrain_and_validate(
-        training_data_path=tmp_path / "production.csv",
+        training_data_path=training_data_path,
     )
 
     assert result.training["model_version"] == "6"
