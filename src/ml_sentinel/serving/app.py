@@ -32,6 +32,10 @@ from ml_sentinel.monitoring.metrics import (
     MODEL_AGE_DAYS,
     MODEL_LATENCY_MS,
     MODEL_QUALITY,
+    SHADOW_CANARY_ACCURACY,
+    SHADOW_CANARY_ACTIVE,
+    SHADOW_CANARY_BLOCKED,
+    SHADOW_CANARY_LABELED_COUNT,
     PREDICTION_DRIFT_DETECTED,
     PREDICTION_DRIFT_SCORE,
     MONITORING_DRIFT_SHARE,
@@ -343,6 +347,35 @@ def shadow_predict(candidate_model, features: pd.DataFrame) -> int | None:
         return None
 
 
+def update_shadow_canary_metrics(
+    shadow_canary: ShadowCanaryResponse | None,
+) -> None:
+    """Publish the latest shadow canary comparison as Prometheus gauges."""
+
+    def gauge_value(value: float | None) -> float:
+        return float("nan") if value is None else value
+
+    if shadow_canary is None:
+        SHADOW_CANARY_ACTIVE.set(0)
+        SHADOW_CANARY_LABELED_COUNT.set(0)
+        for model_role in ("production", "candidate"):
+            SHADOW_CANARY_ACCURACY.labels(model=model_role).set(float("nan"))
+        SHADOW_CANARY_BLOCKED.set(float("nan"))
+        return
+
+    SHADOW_CANARY_ACTIVE.set(1)
+    SHADOW_CANARY_LABELED_COUNT.set(shadow_canary.labeled_count)
+    SHADOW_CANARY_ACCURACY.labels(model="production").set(
+        gauge_value(shadow_canary.production_accuracy)
+    )
+    SHADOW_CANARY_ACCURACY.labels(model="candidate").set(
+        gauge_value(shadow_canary.candidate_accuracy)
+    )
+    SHADOW_CANARY_BLOCKED.set(
+        {"BLOCK": 1.0, "PROMOTE": 0.0}.get(shadow_canary.decision, float("nan"))
+    )
+
+
 def build_shadow_canary(
     model_version: str,
     candidate_version: str | None,
@@ -558,6 +591,7 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     model, model_version, model_created_at_ms = current_model()
     _, candidate_version = current_candidate()
     shadow_canary = build_shadow_canary(model_version, candidate_version)
+    update_shadow_canary_metrics(shadow_canary)
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,
         model_version,

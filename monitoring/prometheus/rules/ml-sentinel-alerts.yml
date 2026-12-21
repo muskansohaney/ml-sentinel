@@ -72,3 +72,14 @@ groups:
         annotations:
           summary: ML Sentinel production model is stale
           description: The served model version was registered more than 30 days ago, exceeding the policy's maximum model age.
+
+      - alert: MLShadowCandidateBlocked
+        expr: |
+          ml_sentinel_shadow_canary_blocked == 1
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel shadow canary would block the candidate model
+          description: On the same labeled live requests, the candidate model's accuracy trails production by more than the shadow canary threshold.

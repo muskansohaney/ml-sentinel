@@ -977,3 +977,69 @@ def test_service_follows_candidate_alias(
     assert app_module.CANDIDATE_VERSION is None
     assert app_module.CANDIDATE_MODEL is None
 
+
+
+def _metric_values(metrics_text, name):
+    values = {}
+    for line in metrics_text.splitlines():
+        if line.startswith(name + " ") or line.startswith(name + "{"):
+            key, value = line.rsplit(" ", maxsplit=1)
+            values[key] = float(value)
+    return values
+
+
+def test_shadow_canary_metrics_report_blocked_candidate(client, shadow_service):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_ConstantPredictor(1), "99")
+    serve_labeled()
+
+    client.get("/monitoring/drift")
+    metrics_text = client.get("/metrics").text
+
+    assert _metric_values(metrics_text, "ml_sentinel_shadow_canary_active") == {
+        "ml_sentinel_shadow_canary_active": 1.0
+    }
+    assert _metric_values(
+        metrics_text,
+        "ml_sentinel_shadow_canary_labeled_count",
+    ) == {"ml_sentinel_shadow_canary_labeled_count": 30.0}
+    assert _metric_values(metrics_text, "ml_sentinel_shadow_canary_accuracy") == {
+        'ml_sentinel_shadow_canary_accuracy{model="production"}': 1.0,
+        'ml_sentinel_shadow_canary_accuracy{model="candidate"}': 0.0,
+    }
+    assert _metric_values(metrics_text, "ml_sentinel_shadow_canary_blocked") == {
+        "ml_sentinel_shadow_canary_blocked": 1.0
+    }
+
+
+def test_shadow_canary_metrics_report_promoted_candidate(
+    client,
+    shadow_service,
+):
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(_ConstantPredictor(0), "99")
+    serve_labeled()
+
+    client.get("/monitoring/drift")
+    metrics_text = client.get("/metrics").text
+
+    assert _metric_values(metrics_text, "ml_sentinel_shadow_canary_blocked") == {
+        "ml_sentinel_shadow_canary_blocked": 0.0
+    }
+
+
+def test_shadow_canary_metrics_without_candidate(client, shadow_service):
+    import math
+
+    use_candidate, serve_labeled = shadow_service
+    use_candidate(None, None)
+    serve_labeled(count=5)
+
+    client.get("/monitoring/drift")
+    metrics_text = client.get("/metrics").text
+
+    assert _metric_values(metrics_text, "ml_sentinel_shadow_canary_active") == {
+        "ml_sentinel_shadow_canary_active": 0.0
+    }
+    blocked = _metric_values(metrics_text, "ml_sentinel_shadow_canary_blocked")
+    assert math.isnan(blocked["ml_sentinel_shadow_canary_blocked"])

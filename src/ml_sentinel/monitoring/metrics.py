@@ -113,6 +113,29 @@ MODEL_AGE_DAYS = Gauge(
 )
 
 
+SHADOW_CANARY_ACTIVE = Gauge(
+    "ml_sentinel_shadow_canary_active",
+    "Whether a candidate model is being shadow scored.",
+)
+
+SHADOW_CANARY_LABELED_COUNT = Gauge(
+    "ml_sentinel_shadow_canary_labeled_count",
+    "Recent labeled requests scored by both production and candidate.",
+)
+
+SHADOW_CANARY_ACCURACY = Gauge(
+    "ml_sentinel_shadow_canary_accuracy",
+    "Accuracy on the shadow canary's shared labeled requests.",
+    ["model"],
+)
+
+SHADOW_CANARY_BLOCKED = Gauge(
+    "ml_sentinel_shadow_canary_blocked",
+    "1 when the shadow canary would block the candidate, 0 when it would "
+    "promote it, and NaN without a decision.",
+)
+
+
 MODEL_QUALITY = Gauge(
     "ml_sentinel_model_quality",
     "Current observed model quality.",
