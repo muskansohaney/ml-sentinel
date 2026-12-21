@@ -865,12 +865,15 @@ def shadow_service(client, tmp_path, monkeypatch):
     ).to_csv(reference_path, index=False)
     monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
 
+    monkeypatch.setattr(app_module, "_blocked_candidate_version", None)
+    monkeypatch.setattr(app_module, "CANARY_TRAFFIC_PERCENT_SETTING", 0.0)
+
     def use_candidate(model, version):
         monkeypatch.setattr(app_module, "CANDIDATE_MODEL", model)
         monkeypatch.setattr(app_module, "CANDIDATE_VERSION", version)
 
-    def serve_labeled(count=30):
-        predictions = []
+    def serve_labeled(count=30, full=False):
+        bodies = []
         for index in range(count):
             response = client.post(
                 "/predict",
@@ -883,8 +886,10 @@ def shadow_service(client, tmp_path, monkeypatch):
                 },
             )
             assert response.status_code == 200
-            predictions.append(response.json()["prediction"])
-        return predictions
+            bodies.append(response.json())
+        if full:
+            return bodies
+        return [body["prediction"] for body in bodies]
 
     return use_candidate, serve_labeled
 
@@ -1045,3 +1050,109 @@ def test_shadow_canary_metrics_without_candidate(client, shadow_service):
     }
     blocked = _metric_values(metrics_text, "ml_sentinel_shadow_canary_blocked")
     assert math.isnan(blocked["ml_sentinel_shadow_canary_blocked"])
+
+
+@pytest.fixture
+def canary_traffic(shadow_service, monkeypatch):
+    """Split traffic with a fixed random sequence for repeatable routing."""
+
+    import random
+
+    import ml_sentinel.serving.app as app_module
+
+    def set_percent(percent):
+        monkeypatch.setattr(
+            app_module, "CANARY_TRAFFIC_PERCENT_SETTING", float(percent)
+        )
+
+    monkeypatch.setattr(app_module, "_traffic_random", random.Random(42))
+    use_candidate, serve_labeled = shadow_service
+    return set_percent, use_candidate, serve_labeled
+
+
+def test_canary_traffic_split_serves_configured_share(client, canary_traffic):
+    set_percent, use_candidate, serve_labeled = canary_traffic
+    set_percent(25)
+    use_candidate(_ConstantPredictor(0), "99")
+
+    responses = serve_labeled(200, full=True)
+    served = [body["served_by"] for body in responses]
+
+    assert 30 <= served.count("candidate") <= 70
+    for body in responses:
+        expected = "99" if body["served_by"] == "candidate" else "1"
+        assert body["model_version"] == expected
+    health = client.get("/health").json()
+    assert health["candidate_version"] == "99"
+    assert health["canary_traffic_percent"] == 25.0
+    assert health["canary_traffic_active"] is True
+
+
+def test_zero_canary_traffic_keeps_candidate_in_shadow(client, canary_traffic):
+    set_percent, use_candidate, serve_labeled = canary_traffic
+    set_percent(0)
+    use_candidate(_ConstantPredictor(1), "99")
+
+    responses = serve_labeled(50, full=True)
+
+    assert {body["served_by"] for body in responses} == {"production"}
+    assert {body["prediction"] for body in responses} == {0}
+    assert client.get("/health").json()["canary_traffic_active"] is False
+
+
+def test_blocked_candidate_stops_serving_traffic(client, canary_traffic):
+    import ml_sentinel.serving.app as app_module
+
+    set_percent, use_candidate, serve_labeled = canary_traffic
+    set_percent(100)
+    use_candidate(_ConstantPredictor(1), "99")
+
+    first = serve_labeled(30, full=True)
+    monitoring = client.get("/monitoring/drift").json()
+    after_block = serve_labeled(10, full=True)
+
+    assert {body["served_by"] for body in first} == {"candidate"}
+    # The candidate's requests still count toward the comparison, with
+    # production scored in the shadow, but not toward production quality.
+    assert monitoring["shadow_canary"]["labeled_count"] == 30
+    assert monitoring["shadow_canary"]["production_accuracy"] == 1.0
+    assert monitoring["shadow_canary"]["candidate_accuracy"] == 0.0
+    assert monitoring["shadow_canary"]["decision"] == "BLOCK"
+    assert monitoring["observation_count"] == 30
+    assert monitoring["quality_observation_count"] == 0
+    assert {body["served_by"] for body in after_block} == {"production"}
+    assert {body["prediction"] for body in after_block} == {0}
+    assert client.get("/health").json()["canary_traffic_active"] is False
+    assert app_module.CANARY_TRAFFIC_ACTIVE._value.get() == 0
+
+    # A new candidate version is not held back by the old block.
+    use_candidate(_ConstantPredictor(0), "100")
+    resumed = serve_labeled(5, full=True)
+    assert {body["served_by"] for body in resumed} == {"candidate"}
+
+
+def test_failing_candidate_falls_back_to_production(client, canary_traffic):
+    import ml_sentinel.serving.app as app_module
+
+    set_percent, use_candidate, serve_labeled = canary_traffic
+    set_percent(100)
+    use_candidate(_FailingPredictor(), "99")
+    fallbacks_before = app_module.CANARY_FALLBACK_COUNT._value.get()
+
+    responses = serve_labeled(5, full=True)
+
+    assert {body["served_by"] for body in responses} == {"production"}
+    assert {body["model_version"] for body in responses} == {"1"}
+    assert {body["prediction"] for body in responses} == {0}
+    assert app_module.CANARY_FALLBACK_COUNT._value.get() == fallbacks_before + 5
+
+
+def test_canary_traffic_percent_must_be_a_percentage(monkeypatch):
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setenv("CANARY_TRAFFIC_PERCENT", "150")
+    with pytest.raises(ValueError, match="between 0 and 100"):
+        app_module._canary_traffic_percent()
+
+    monkeypatch.setenv("CANARY_TRAFFIC_PERCENT", "10")
+    assert app_module._canary_traffic_percent() == 10.0

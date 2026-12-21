@@ -174,7 +174,7 @@ def load_recent_predictions(
 
     return (
         observations[
-            [*FEATURE_COLUMNS, "prediction"]
+            [*FEATURE_COLUMNS, "prediction", "model_version"]
         ],
         QualitySnapshot(correct=correct, incorrect=incorrect),
     )
@@ -231,8 +231,11 @@ def load_shadow_comparison(
 ) -> tuple[QualitySnapshot, QualitySnapshot]:
     """Return production and shadow quality on the same labeled requests.
 
-    Only recent requests served by ``model_version`` that were also scored
-    by ``shadow_model_version`` and have a known target are compared.
+    Recent labeled requests that both models scored are compared, whichever
+    of the two served the response: requests served by ``model_version``
+    and shadow scored by ``shadow_model_version``, and requests the canary
+    traffic split sent to ``shadow_model_version`` with ``model_version``
+    scored in the shadow.
     """
 
     if limit < 1:
@@ -246,20 +249,41 @@ def load_shadow_comparison(
         _ensure_schema(connection)
         rows = connection.execute(
             """
-            SELECT prediction, shadow_prediction, actual_target
+            SELECT model_version, prediction, shadow_prediction, actual_target
             FROM prediction_observations
-            WHERE model_version = ?
-              AND shadow_model_version = ?
+            WHERE (
+                (model_version = ? AND shadow_model_version = ?)
+                OR (model_version = ? AND shadow_model_version = ?)
+            )
               AND shadow_prediction IS NOT NULL
               AND actual_target IS NOT NULL
             ORDER BY id DESC
             LIMIT ?
             """,
-            (model_version, shadow_model_version, limit),
+            (
+                model_version,
+                shadow_model_version,
+                shadow_model_version,
+                model_version,
+                limit,
+            ),
         ).fetchall()
 
-    production_correct = sum(1 for row in rows if row[0] == row[2])
-    shadow_correct = sum(1 for row in rows if row[1] == row[2])
+    production_correct = 0
+    shadow_correct = 0
+    for served_by, prediction, other_prediction, actual_target in rows:
+        if served_by == model_version:
+            production_prediction, shadow_prediction = (
+                prediction,
+                other_prediction,
+            )
+        else:
+            production_prediction, shadow_prediction = (
+                other_prediction,
+                prediction,
+            )
+        production_correct += production_prediction == actual_target
+        shadow_correct += shadow_prediction == actual_target
 
     return (
         QualitySnapshot(

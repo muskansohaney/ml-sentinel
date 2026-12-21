@@ -71,6 +71,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 ### Reliability
 - A prioritized policy engine with stable reason codes (see [Reliability Policy](#reliability-policy))
 - Canary evaluation of candidate models, including shadow scoring on live requests
+- Optional canary traffic split, where the candidate serves a configured share of predictions and pauses automatically when blocked
 - Model health scoring
 - Suspected training-serving skew detection
 - Audit events for every controller decision, including live monitoring
@@ -105,7 +106,6 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- Live traffic splitting, where a candidate serves some responses; the shadow canary scores a candidate on live requests without serving its predictions
 - An adapter for an external deployment platform
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
@@ -200,7 +200,7 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 🚧 Under active development.
 
-The local reliability loop runs end to end: the API serves the production model, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
+The local reliability loop runs end to end: the API serves the production model, optionally sends a share of predictions to a candidate, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
@@ -230,9 +230,17 @@ Reporting does not execute promotion or rollback. Each evaluated report sends it
 
 ## Shadow Canary
 
-When the MLflow registry assigns the `candidate` alias to a model version, the API loads that model alongside production and follows the alias on the same refresh check as `production`. Each `/predict` request is also scored by the candidate after the production prediction and its latency are measured; responses always come from production, and a candidate failure is logged without affecting the request. Shadow predictions are stored with the request in `logs/monitoring.sqlite3`.
+When the MLflow registry assigns the `candidate` alias to a model version, the API loads that model alongside production and follows the alias on the same refresh check as `production`. Each `/predict` request is also scored by the candidate after the production prediction and its latency are measured. Unless the canary traffic split below is enabled, responses always come from production, and a candidate failure is logged without affecting the request. Shadow predictions are stored with the request in `logs/monitoring.sqlite3`.
 
 `/monitoring/drift` includes a `shadow_canary` section comparing production and candidate accuracy on the same recent labeled requests. With fewer than 30 such requests the decision is `INSUFFICIENT_DATA`; otherwise canary evaluation returns `PROMOTE` or `BLOCK`, allowing the candidate to trail production by up to `SHADOW_CANARY_THRESHOLD` (0.02 by default, about the difference between healthy retrained models). The section is `null` when no candidate is assigned. Each evaluation also exports the comparison to Prometheus as `ml_sentinel_shadow_canary_active`, `ml_sentinel_shadow_canary_labeled_count`, `ml_sentinel_shadow_canary_accuracy` (labeled by `model`), and `ml_sentinel_shadow_canary_blocked` (1 for `BLOCK`, 0 for `PROMOTE`, empty otherwise). The shadow canary only reports: it does not promote the candidate, change any alias, or affect the reliability policy or audit log.
+
+### Canary Traffic Split
+
+Set `CANARY_TRAFFIC_PERCENT` (0 to 100; 0 by default) to let the candidate serve that share of `/predict` responses, chosen at random per request. Requests the candidate serves report `"served_by": "candidate"` and the candidate's `model_version`; production then scores them in the shadow, so the canary comparison covers every labeled request either model served. With the default of 0 the candidate stays in shadow mode.
+
+The split has two safeguards. When the canary comparison decides `BLOCK`, the candidate stops serving traffic and production serves every request; it resumes only after a later comparison no longer blocks that version, or a different version is assigned the `candidate` alias. If the candidate fails on a request, production serves that request and `ml_sentinel_canary_fallback_total` increases.
+
+Production's quality, latency, and prediction drift only count requests production served, so candidate results never feed the reliability policy; feature drift still uses all recent requests, because both models see the same inputs. `/health` reports `candidate_version`, `canary_traffic_percent`, and `canary_traffic_active`, and Prometheus exports `ml_sentinel_canary_traffic_percent` and `ml_sentinel_canary_traffic_active`. The split never changes a registry alias; promoting the candidate remains a manual decision.
 
 ## Reliability Policy
 

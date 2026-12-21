@@ -135,6 +135,22 @@ SHADOW_CANARY_BLOCKED = Gauge(
     "promote it, and NaN without a decision.",
 )
 
+CANARY_TRAFFIC_PERCENT = Gauge(
+    "ml_sentinel_canary_traffic_percent",
+    "Configured percentage of predictions the candidate model serves.",
+)
+
+CANARY_TRAFFIC_ACTIVE = Gauge(
+    "ml_sentinel_canary_traffic_active",
+    "1 when the candidate model is currently serving a share of predictions.",
+)
+
+CANARY_FALLBACK_COUNT = Counter(
+    "ml_sentinel_canary_fallback_total",
+    "Predictions routed to the candidate that production served after the "
+    "candidate failed.",
+)
+
 
 MODEL_QUALITY = Gauge(
     "ml_sentinel_model_quality",

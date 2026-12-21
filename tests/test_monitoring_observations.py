@@ -217,3 +217,37 @@ def test_observation_store_closes_its_connections(tmp_path, monkeypatch):
     for connection in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             connection.execute("SELECT 1")
+
+
+def test_shadow_comparison_includes_requests_the_candidate_served(tmp_path):
+    from ml_sentinel.monitoring.observations import load_shadow_comparison
+
+    database_path = tmp_path / "observations.sqlite3"
+    features = {
+        "temperature": 50.0,
+        "pressure": 100.0,
+        "vibration": 0.5,
+        "load": 70.0,
+    }
+    # (served version, prediction, actual, other prediction, other version)
+    rows = [
+        ("1", 1, 1, 0, "2"),  # production served, candidate wrong
+        ("2", 0, 1, 1, "1"),  # candidate served and wrong, production right
+        ("2", 1, 1, 0, "1"),  # candidate served and right, production wrong
+        ("2", 1, 1, 1, "3"),  # other pair of versions: excluded
+    ]
+    for served, prediction, actual, other, other_version in rows:
+        record_prediction(
+            database_path,
+            features,
+            prediction,
+            actual,
+            served,
+            shadow_prediction=other,
+            shadow_model_version=other_version,
+        )
+
+    production, shadow = load_shadow_comparison(database_path, "1", "2")
+
+    assert (production.correct, production.incorrect) == (2, 1)
+    assert (shadow.correct, shadow.incorrect) == (1, 2)

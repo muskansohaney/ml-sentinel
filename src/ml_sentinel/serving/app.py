@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -25,6 +26,9 @@ from ml_sentinel.drift.detector import (
     FEATURE_DRIFT_THRESHOLD,
 )
 from ml_sentinel.monitoring.metrics import (
+    CANARY_FALLBACK_COUNT,
+    CANARY_TRAFFIC_ACTIVE,
+    CANARY_TRAFFIC_PERCENT,
     DRIFT_DETECTED,
     DRIFTED_FEATURE_COUNT,
     FEATURE_DRIFT_DETECTED,
@@ -98,6 +102,19 @@ SHADOW_CANARY_THRESHOLD = float(os.getenv("SHADOW_CANARY_THRESHOLD", "0.02"))
 
 CANDIDATE_ALIAS = "candidate"
 
+
+def _canary_traffic_percent() -> float:
+    percent = float(os.getenv("CANARY_TRAFFIC_PERCENT", "0"))
+    if not 0 <= percent <= 100:
+        raise ValueError("CANARY_TRAFFIC_PERCENT must be between 0 and 100.")
+    return percent
+
+
+# Share of predictions the `candidate` model serves. 0 keeps the candidate
+# in shadow mode only.
+CANARY_TRAFFIC_PERCENT_SETTING = _canary_traffic_percent()
+CANARY_TRAFFIC_PERCENT.set(CANARY_TRAFFIC_PERCENT_SETTING)
+
 logger = logging.getLogger(__name__)
 
 
@@ -134,6 +151,7 @@ class PredictionResponse(BaseModel):
     model_name: str
     model_version: str
     latency_ms: float
+    served_by: str = "production"
 
 
 class FeatureDriftResponse(BaseModel):
@@ -347,6 +365,53 @@ def shadow_predict(candidate_model, features: pd.DataFrame) -> int | None:
         return None
 
 
+_traffic_random = random.Random()
+_canary_lock = threading.Lock()
+# Candidate version whose latest canary comparison said BLOCK; it serves no
+# traffic until a later comparison no longer blocks it.
+_blocked_candidate_version: str | None = None
+
+
+def canary_traffic_active(candidate_version: str | None) -> bool:
+    """Whether the candidate currently serves a share of predictions."""
+
+    if candidate_version is None or CANARY_TRAFFIC_PERCENT_SETTING <= 0:
+        return False
+    with _canary_lock:
+        return candidate_version != _blocked_candidate_version
+
+
+def route_to_candidate(candidate_version: str | None) -> bool:
+    """Pick the candidate for this request with the configured probability."""
+
+    if not canary_traffic_active(candidate_version):
+        return False
+    with _canary_lock:
+        draw = _traffic_random.random() * 100
+    return draw < CANARY_TRAFFIC_PERCENT_SETTING
+
+
+def update_canary_traffic(
+    candidate_version: str | None,
+    shadow_canary: ShadowCanaryResponse | None,
+) -> None:
+    """Pause the traffic split while the comparison blocks the candidate."""
+
+    global _blocked_candidate_version
+
+    with _canary_lock:
+        if shadow_canary is not None and shadow_canary.decision == "BLOCK":
+            if _blocked_candidate_version != shadow_canary.candidate_version:
+                logger.warning(
+                    "Canary traffic paused: candidate version %s is blocked.",
+                    shadow_canary.candidate_version,
+                )
+            _blocked_candidate_version = shadow_canary.candidate_version
+        elif shadow_canary is not None or candidate_version is None:
+            _blocked_candidate_version = None
+    CANARY_TRAFFIC_ACTIVE.set(1 if canary_traffic_active(candidate_version) else 0)
+
+
 def update_shadow_canary_metrics(
     shadow_canary: ShadowCanaryResponse | None,
 ) -> None:
@@ -416,10 +481,16 @@ def build_shadow_canary(
 @app.get("/health")
 def health():
     _, model_version, _ = current_model()
+    _, candidate_version = current_candidate()
+    if candidate_version == model_version:
+        candidate_version = None
     return {
         "status": "healthy",
         "model_name": MODEL_NAME,
         "model_version": model_version,
+        "candidate_version": candidate_version,
+        "canary_traffic_percent": CANARY_TRAFFIC_PERCENT_SETTING,
+        "canary_traffic_active": canary_traffic_active(candidate_version),
     }
 
 
@@ -590,8 +661,11 @@ def run_scheduled_monitoring(
 def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
     model, model_version, model_created_at_ms = current_model()
     _, candidate_version = current_candidate()
+    if candidate_version == model_version:
+        candidate_version = None
     shadow_canary = build_shadow_canary(model_version, candidate_version)
     update_shadow_canary_metrics(shadow_canary)
+    update_canary_traffic(candidate_version, shadow_canary)
     production_data, quality = load_recent_predictions(
         MONITORING_DB_PATH,
         model_version,
@@ -648,7 +722,14 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
         )
 
     reference_data = pd.read_csv(REFERENCE_DATA_PATH)
-    production_predictions = production_data["prediction"] if "prediction" in production_data else None
+    # Prediction drift compares this model with its own reference
+    # predictions, so requests other versions served are left out.
+    served_by_production = production_data["model_version"] == model_version
+    production_predictions = (
+        production_data.loc[served_by_production, "prediction"]
+        if served_by_production.any()
+        else None
+    )
     production_features = production_data[FEATURE_COLUMNS]
     reference_predictions = pd.Series(
         model.predict(reference_data[FEATURE_COLUMNS]),
@@ -744,26 +825,46 @@ def predict(request: PredictionRequest):
             ]
         )
 
-        prediction = int(model.predict(features)[0])
+        served_by = "production"
+        served_version = model_version
+        if route_to_candidate(candidate_version):
+            try:
+                prediction = int(candidate_model.predict(features)[0])
+                served_by, served_version = "candidate", candidate_version
+            except Exception:
+                logger.warning(
+                    "Candidate prediction failed; production served the "
+                    "request.",
+                    exc_info=True,
+                )
+                CANARY_FALLBACK_COUNT.inc()
+                start_time = time.perf_counter()
+        if served_by == "production":
+            prediction = int(model.predict(features)[0])
         latency_seconds = time.perf_counter() - start_time
 
-        # Shadow scoring runs after production latency is measured and
-        # never changes the response.
-        shadow_prediction = (
-            None
-            if candidate_model is None
-            else shadow_predict(candidate_model, features)
-        )
+        # The other model is scored after latency is measured and never
+        # changes the response.
+        if served_by == "candidate":
+            other_version = model_version
+            other_prediction = shadow_predict(model, features)
+        else:
+            other_version = candidate_version
+            other_prediction = (
+                None
+                if candidate_model is None
+                else shadow_predict(candidate_model, features)
+            )
         record_prediction(
             MONITORING_DB_PATH,
             features.iloc[0].to_dict(),
             prediction,
             request.actual_target,
-            model_version,
+            served_version,
             latency_ms=latency_seconds * 1000,
-            shadow_prediction=shadow_prediction,
+            shadow_prediction=other_prediction,
             shadow_model_version=(
-                None if shadow_prediction is None else candidate_version
+                None if other_prediction is None else other_version
             ),
         )
         if request.actual_target is not None:
@@ -775,26 +876,27 @@ def predict(request: PredictionRequest):
 
             QUALITY_COUNT.labels(
                 model_name=MODEL_NAME,
-                model_version=model_version,
+                model_version=served_version,
                 result=result,
             ).inc()
 
         PREDICTION_COUNT.labels(
             model_name=MODEL_NAME,
-            model_version=model_version,
+            model_version=served_version,
             prediction=str(prediction),
         ).inc()
 
         PREDICTION_LATENCY.labels(
             model_name=MODEL_NAME,
-            model_version=model_version,
+            model_version=served_version,
         ).observe(latency_seconds)
 
         return PredictionResponse(
             prediction=prediction,
             model_name=MODEL_NAME,
-            model_version=model_version,
+            model_version=served_version,
             latency_ms=latency_seconds * 1000,
+            served_by=served_by,
         )
 
     except Exception:
