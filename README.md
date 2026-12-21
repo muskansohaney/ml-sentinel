@@ -240,7 +240,7 @@ Set `CANARY_TRAFFIC_PERCENT` (0 to 100; 0 by default) to let the candidate serve
 
 The split has two safeguards. When the canary comparison decides `BLOCK`, the candidate stops serving traffic and production serves every request; it resumes only after a later comparison no longer blocks that version, or a different version is assigned the `candidate` alias. If the candidate fails on a request, production serves that request and `ml_sentinel_canary_fallback_total` increases.
 
-Production's quality, latency, and prediction drift only count requests production served, so candidate results never feed the reliability policy; feature drift still uses all recent requests, because both models see the same inputs. `/health` reports `candidate_version`, `canary_traffic_percent`, and `canary_traffic_active`, and Prometheus exports `ml_sentinel_canary_traffic_percent` and `ml_sentinel_canary_traffic_active`. The split never changes a registry alias; promoting the candidate remains a manual decision.
+Production's quality, latency, and prediction drift only count requests production served, so candidate results never feed the reliability policy; feature drift still uses all recent requests, because both models see the same inputs. `/health` reports `candidate_version`, `canary_traffic_percent`, and `canary_traffic_active`, and Prometheus exports `ml_sentinel_canary_traffic_percent` and `ml_sentinel_canary_traffic_active`. The Grafana dashboard shows the split's status and the traffic each model version serves, and the `MLCanaryFallback` alert fires when the candidate fails on live requests; a pause is covered by `MLShadowCandidateBlocked`. The split never changes a registry alias; promoting the candidate remains a manual decision.
 
 ## Reliability Policy
 
@@ -274,7 +274,7 @@ docker compose up -d prometheus grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, and the shadow canary's accuracy comparison and decision. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, the shadow canary's accuracy comparison and decision, the canary traffic split's status (off, serving the candidate, or paused because the candidate is blocked) and configured share, predictions served per model version, and canary fallbacks. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
 
 | Alert | Fires when | For | Evaluated within |
 |---|---|---|---|
@@ -285,6 +285,7 @@ Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability
 | `MLModelQualityBelowThreshold` | Labeled-prediction quality is below 0.6 | 5m | 600 s |
 | `MLModelStale` | The served model is older than 30 days | 5m | 600 s |
 | `MLShadowCandidateBlocked` | The shadow canary would block the candidate | 5m | 600 s |
+| `MLCanaryFallback` | A request routed to the candidate failed and production served it, within the last 5 minutes | 1m | 600 s |
 
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
 

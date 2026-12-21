@@ -83,3 +83,13 @@ groups:
         annotations:
           summary: ML Sentinel shadow canary would block the candidate model
           description: On the same labeled live requests, the candidate model's accuracy trails production by more than the shadow canary threshold.
+      - alert: MLCanaryFallback
+        expr: |
+          increase(ml_sentinel_canary_fallback_total[5m]) > 0
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel canary candidate is failing on live requests
+          description: Requests routed to the candidate model by the canary traffic split failed and were served by production instead.

@@ -143,3 +143,33 @@ def test_readme_alert_table_matches_alert_rules():
             rules.append((rule["alert"], rule["for"], freshness.group(1)))
 
     assert readme_alert_table() == rules
+
+
+def test_dashboard_shows_canary_traffic_metrics():
+    expressions = " ".join(
+        target.get("expr", "")
+        for panel in json.loads(DASHBOARD_PATH.read_text())["panels"]
+        for target in panel.get("targets", [])
+    )
+
+    for metric in (
+        "ml_sentinel_canary_traffic_active",
+        "ml_sentinel_canary_traffic_percent",
+        "ml_sentinel_canary_fallback_total",
+        "ml_sentinel_predictions_total",
+    ):
+        assert metric in expressions, f"{metric} is not on the dashboard"
+
+
+def test_dashboard_panels_have_unique_ids_and_do_not_overlap():
+    panels = json.loads(DASHBOARD_PATH.read_text())["panels"]
+    ids = [panel["id"] for panel in panels]
+    assert len(ids) == len(set(ids))
+
+    cells = set()
+    for panel in panels:
+        grid = panel["gridPos"]
+        for x in range(grid["x"], grid["x"] + grid["w"]):
+            for y in range(grid["y"], grid["y"] + grid["h"]):
+                assert (x, y) not in cells, f"panel {panel['id']} overlaps"
+                cells.add((x, y))
