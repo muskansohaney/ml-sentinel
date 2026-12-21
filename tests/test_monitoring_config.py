@@ -118,3 +118,28 @@ def test_latency_dashboard_threshold_matches_policy_default():
 
 def test_drift_share_policy_default_matches_detector():
     assert POLICY_DEFAULTS.drift_share_threshold == DRIFT_SHARE_THRESHOLD
+
+
+def readme_alert_table():
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
+    return re.findall(
+        r"^\| `(ML[A-Za-z]+)` \| [^|]+ \| (\w+) \| (\d+) s \|$",
+        readme,
+        flags=re.MULTILINE,
+    )
+
+
+def test_readme_alert_table_matches_alert_rules():
+    groups = yaml.safe_load(ALERT_RULES_PATH.read_text())["groups"]
+    rules = []
+    for group in groups:
+        for rule in group["rules"]:
+            freshness = re.search(
+                r"ml_sentinel_monitoring_last_evaluation_timestamp_seconds"
+                r"\s*<\s*(\d+)",
+                rule["expr"],
+            )
+            assert freshness, f"{rule['alert']} has no freshness condition"
+            rules.append((rule["alert"], rule["for"], freshness.group(1)))
+
+    assert readme_alert_table() == rules

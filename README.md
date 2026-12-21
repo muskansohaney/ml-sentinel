@@ -264,7 +264,17 @@ docker compose up -d prometheus grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, and the shadow canary's accuracy comparison and decision. Prometheus evaluates local alerts for sustained data drift, prediction drift, model quality below 0.6, a served model older than 30 days, and a shadow candidate that the canary would block; these alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, and the shadow canary's accuracy comparison and decision. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
+
+| Alert | Fires when | For | Evaluated within |
+|---|---|---|---|
+| `MLDataDriftDetected` | Aggregate feature drift is detected | 1m | 300 s |
+| `MLPredictionDriftDetected` | Prediction drift is detected | 1m | 300 s |
+| `MLHighPredictionLatency` | P95 latency is above 500 ms | 1m | 300 s |
+| `MLModelHealthDegraded` | The model health score is below 0.6 | 5m | 300 s |
+| `MLModelQualityBelowThreshold` | Labeled-prediction quality is below 0.6 | 5m | 600 s |
+| `MLModelStale` | The served model is older than 30 days | 5m | 600 s |
+| `MLShadowCandidateBlocked` | The shadow canary would block the candidate | 5m | 600 s |
 
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
 
