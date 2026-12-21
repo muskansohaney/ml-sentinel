@@ -3,12 +3,13 @@
 Dry-run executors never change a model, so their results pass through
 unchanged. For a real executor, RETRAIN and ROLLBACK run only when the kill
 switch is off, the action is explicitly allowed, its cooldown has passed,
-and the daily cap has room. Otherwise the action is suppressed and the
-reason is returned for the audit log.
+the daily cap has room, and a person has approved the request. Otherwise
+the action is suppressed and the reason is returned for the audit log.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import threading
 from dataclasses import dataclass, field
@@ -17,6 +18,12 @@ from pathlib import Path
 from typing import Callable
 
 from ml_sentinel.control.actions import ActionExecutor, ActionResult
+import ml_sentinel.control.approvals as approvals_module
+from ml_sentinel.control.approvals import (
+    DEFAULT_APPROVAL_TTL,
+    REJECTED,
+    ApprovalStore,
+)
 from ml_sentinel.policy.engine import PolicyAction
 
 
@@ -33,7 +40,9 @@ DAY = timedelta(days=1)
 class GuardPolicy:
     """Limits on real model-changing actions.
 
-    No action is allowed unless listed in ``allowed_actions``.
+    No action is allowed unless listed in ``allowed_actions``. Paths left
+    as ``None`` use the module defaults under ``logs/``, read when the
+    policy is created so tests can redirect them.
     """
 
     allowed_actions: frozenset[PolicyAction] = frozenset()
@@ -44,10 +53,22 @@ class GuardPolicy:
         }
     )
     max_actions_per_day: int = 3
-    kill_switch_path: Path = DEFAULT_KILL_SWITCH_PATH
-    state_path: Path = DEFAULT_STATE_PATH
+    kill_switch_path: Path | None = None
+    state_path: Path | None = None
+    # Each real action waits for a person to approve its request.
+    require_approval: bool = True
+    approvals_path: Path | None = None
+    approval_ttl: timedelta = DEFAULT_APPROVAL_TTL
 
     def __post_init__(self) -> None:
+        defaults = {
+            "kill_switch_path": DEFAULT_KILL_SWITCH_PATH,
+            "state_path": DEFAULT_STATE_PATH,
+            "approvals_path": approvals_module.DEFAULT_APPROVALS_PATH,
+        }
+        for name, default in defaults.items():
+            if getattr(self, name) is None:
+                object.__setattr__(self, name, default)
         unsupported = set(self.allowed_actions) - MODEL_CHANGING_ACTIONS
         if unsupported:
             names = sorted(action.value for action in unsupported)
@@ -70,6 +91,11 @@ class GuardedExecutor:
         self.policy = policy or GuardPolicy()
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
+        self.approvals = ApprovalStore(
+            self.policy.approvals_path,
+            ttl=self.policy.approval_ttl,
+            clock=self._clock,
+        )
 
     @property
     def dry_run(self) -> bool:
@@ -86,12 +112,45 @@ class GuardedExecutor:
             if refusal is not None:
                 return refusal
 
+            approval_id = None
+            if self.policy.require_approval:
+                approval = self.approvals.take_approved(action.value)
+                if approval is None:
+                    return self._approval_refusal(action)
+                approval_id = approval["id"]
+
             # Record the attempt before running it, so a failing or crashing
             # action still counts toward the cooldown and the daily cap.
             history.append({"action": action.value, "timestamp": now.isoformat()})
             self._save_history(history)
 
-        return self.executor.execute(action)
+        result = self.executor.execute(action)
+        if approval_id is None:
+            return result
+        return dataclasses.replace(
+            result,
+            details={**(result.details or {}), "approval_id": approval_id},
+        )
+
+    def _approval_refusal(self, action: PolicyAction) -> ActionResult:
+        request = self.approvals.request(action.value)
+        if request["status"] == REJECTED:
+            return _suppressed(
+                action,
+                "rejected",
+                f"request {request['id']} was rejected by "
+                f"{request['decided_by']}; a new request can be made after "
+                f"{request['expires_at']}.",
+                approval_id=request["id"],
+            )
+        return _suppressed(
+            action,
+            "pending_approval",
+            f"waiting for approval of request {request['id']}, which "
+            f"expires at {request['expires_at']}. Approve it with: python -m "
+            f"ml_sentinel.control.approvals approve {request['id']} --by <name>",
+            approval_id=request["id"],
+        )
 
     def _check(
         self,

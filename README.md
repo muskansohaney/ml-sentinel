@@ -80,7 +80,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 - Retraining followed by validation and promotion when approved
 - Deployment blocking, local to ML Sentinel
 - Rollback when latency exceeds its threshold
-- Safeguards for real actions: a kill switch, an opt-in allowlist, per-action cooldowns, and a daily cap
+- Safeguards for real actions: a kill switch, an opt-in allowlist, per-action cooldowns, a daily cap, and per-request human approval
 
 ### Chaos Testing
 
@@ -268,8 +268,21 @@ Actions run through a dry-run executor by default: they are recorded but do not 
 2. **Allowlist:** the action must be listed in `GuardPolicy.allowed_actions`, which is empty by default.
 3. **Cooldown:** a retrain runs at most once per 24 hours and a rollback at most once per hour.
 4. **Daily cap:** at most 3 real actions run in any 24 hours.
+5. **Approval:** a person must approve the request (on by default; `GuardPolicy.require_approval`).
 
-A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, or `daily_limit`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and the local-only `BLOCK_DEPLOYMENT` pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
+A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and the local-only `BLOCK_DEPLOYMENT` pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
+
+#### Approving a Real Action
+
+When an action passes the first four checks, the guard creates an approval request in `logs/approvals.json` and suppresses the action with `pending_approval`; the audit event's `approval_id` names the request. Review and decide with:
+
+```bash
+python -m ml_sentinel.control.approvals list
+python -m ml_sentinel.control.approvals approve <id> --by <name>
+python -m ml_sentinel.control.approvals reject <id> --by <name>
+```
+
+Approving runs nothing by itself: the action runs at the next decision that asks for it, uses the approval once, and records its `approval_id` in the audit event. Repeated decisions reuse the open request instead of creating new ones. Requests expire 24 hours after they are made, approved or not, so a stale approval cannot run later. A rejection holds until the request expires; after that, a new request can be made. An approval for one action never runs another.
 
 ## Local Monitoring Dashboard
 

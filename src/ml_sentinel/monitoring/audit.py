@@ -35,6 +35,8 @@ def record_decision(
         "message": result.message,
         # Which safeguard suppressed a real action, if any.
         "guard": (result.details or {}).get("guard"),
+        # The approval request a real action waited for or used, if any.
+        "approval_id": (result.details or {}).get("approval_id"),
         "signals": {
             "drift_detected": signals.drift_detected,
             "prediction_drift_detected": signals.prediction_drift_detected,

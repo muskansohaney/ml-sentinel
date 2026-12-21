@@ -190,6 +190,7 @@ def test_controller_triggers_self_healing_retraining(
             allowed_actions=frozenset({PolicyAction.RETRAIN}),
             kill_switch_path=tmp_path / "actions.disabled",
             state_path=tmp_path / "action_state.json",
+            require_approval=False,
         ),
     )
 
