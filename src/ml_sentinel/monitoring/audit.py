@@ -33,6 +33,8 @@ def record_decision(
         "trigger": trigger,
         "status": result.status,
         "message": result.message,
+        # Which safeguard suppressed a real action, if any.
+        "guard": (result.details or {}).get("guard"),
         "signals": {
             "drift_detected": signals.drift_detected,
             "prediction_drift_detected": signals.prediction_drift_detected,

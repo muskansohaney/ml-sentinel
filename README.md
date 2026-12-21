@@ -50,7 +50,7 @@ Verify
 
 ## Capabilities
 
-Everything below runs locally without AWS. Actions that change models, such as retraining, promotion, and rollback, are implemented but run in dry-run mode by default; the local API only records them.
+Everything below runs locally without AWS. Actions that change models, such as retraining, promotion, and rollback, are implemented but run in dry-run mode by default; the local API only records them. Real actions must pass the safeguards in [Safeguards for Real Actions](#safeguards-for-real-actions).
 
 ### Model Lifecycle
 - Experiment tracking and model versioning with MLflow
@@ -80,6 +80,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 - Retraining followed by validation and promotion when approved
 - Deployment blocking, local to ML Sentinel
 - Rollback when latency exceeds its threshold
+- Safeguards for real actions: a kill switch, an opt-in allowlist, per-action cooldowns, and a daily cap
 
 ### Chaos Testing
 
@@ -258,6 +259,17 @@ The policy engine evaluates rules in priority order and returns the first match.
 | 8 | No rule matched | `KEEP` | `no_reliability_threshold_breached` |
 
 Actions run through a dry-run executor by default: they are recorded but do not retrain, roll back, or block anything.
+
+### Safeguards for Real Actions
+
+`ReliabilityController` refuses a real (non-dry-run) `ActionExecutor` unless it is wrapped in `GuardedExecutor` from `ml_sentinel.control.guardrails`. Before a real `RETRAIN` or `ROLLBACK`, the guard checks, in order:
+
+1. **Kill switch:** if `logs/actions.disabled` exists, no real action runs. It is checked on every decision, so creating the file stops actions without a restart.
+2. **Allowlist:** the action must be listed in `GuardPolicy.allowed_actions`, which is empty by default.
+3. **Cooldown:** a retrain runs at most once per 24 hours and a rollback at most once per hour.
+4. **Daily cap:** at most 3 real actions run in any 24 hours.
+
+A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, or `daily_limit`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and the local-only `BLOCK_DEPLOYMENT` pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
 
 ## Local Monitoring Dashboard
 

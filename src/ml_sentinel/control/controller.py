@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ml_sentinel.control.actions import ActionExecutor, ActionResult
+from ml_sentinel.control.guardrails import GuardedExecutor
 from ml_sentinel.monitoring.audit import record_decision
 from ml_sentinel.monitoring.metrics import (
     DRIFT_DETECTED,
@@ -39,10 +40,19 @@ class ReliabilityController:
 
     def __init__(
         self,
-        executor: ActionExecutor | None = None,
+        executor: ActionExecutor | GuardedExecutor | None = None,
         audit_log_path: str | Path | None = None,
     ) -> None:
         self.executor = executor or ActionExecutor()
+        if (
+            isinstance(self.executor, ActionExecutor)
+            and not self.executor.dry_run
+        ):
+            # Real actions must pass the safeguards in GuardedExecutor.
+            raise ValueError(
+                "A real (non-dry-run) ActionExecutor must be wrapped in "
+                "GuardedExecutor before the controller can use it."
+            )
         # Resolve the default when constructed so tests can redirect it.
         self.audit_log_path = (
             DEFAULT_AUDIT_LOG_PATH if audit_log_path is None else audit_log_path

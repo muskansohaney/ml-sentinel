@@ -178,11 +178,19 @@ def test_controller_triggers_self_healing_retraining(
     )
 
     from ml_sentinel.control.actions import ActionExecutor
+    from ml_sentinel.control.guardrails import GuardedExecutor, GuardPolicy
 
-    executor = ActionExecutor(
-        dry_run=False,
-        training_data_path=training_data,
-        model_output_path=model_output,
+    executor = GuardedExecutor(
+        ActionExecutor(
+            dry_run=False,
+            training_data_path=training_data,
+            model_output_path=model_output,
+        ),
+        GuardPolicy(
+            allowed_actions=frozenset({PolicyAction.RETRAIN}),
+            kill_switch_path=tmp_path / "actions.disabled",
+            state_path=tmp_path / "action_state.json",
+        ),
     )
 
     controller = ReliabilityController(
