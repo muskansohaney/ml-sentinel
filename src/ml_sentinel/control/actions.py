@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ml_sentinel.control.self_healing import retrain_and_validate
 from ml_sentinel.policy.engine import PolicyAction
@@ -11,6 +11,12 @@ from ml_sentinel.registry.model_registry import (
     get_production_version,
     promote_model,
 )
+
+if TYPE_CHECKING:
+    from ml_sentinel.control.kubernetes import KubernetesDeploymentAdapter
+
+ROLLBACK_TARGETS = ("model", "deployment")
+BLOCK_REASON = "ML Sentinel policy decision: BLOCK_DEPLOYMENT"
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,11 @@ class ActionExecutor:
 
     Dry-run mode is enabled by default. When disabled,
     supported actions are executed against the ML system.
+
+    With a ``deployment_platform``, a real BLOCK_DEPLOYMENT pauses the
+    platform's Deployment. ``rollback_target`` chooses what a real ROLLBACK
+    reverts: the MLflow ``production`` alias (``"model"``, the default) or
+    the Deployment's previous revision (``"deployment"``).
     """
 
     def __init__(
@@ -36,10 +47,20 @@ class ActionExecutor:
         dry_run: bool = True,
         training_data_path: str | Path = "data/production/production.csv",
         model_output_path: str | Path = "models/model.joblib",
+        deployment_platform: KubernetesDeploymentAdapter | None = None,
+        rollback_target: str = "model",
     ) -> None:
+        if rollback_target not in ROLLBACK_TARGETS:
+            raise ValueError(
+                f"rollback_target must be one of {ROLLBACK_TARGETS}: {rollback_target!r}"
+            )
+        if rollback_target == "deployment" and deployment_platform is None:
+            raise ValueError("Rolling back a deployment needs a deployment_platform.")
         self.dry_run = dry_run
         self.training_data_path = Path(training_data_path)
         self.model_output_path = Path(model_output_path)
+        self.deployment_platform = deployment_platform
+        self.rollback_target = rollback_target
 
     def execute(self, action: PolicyAction) -> ActionResult:
         """Execute a policy action."""
@@ -130,6 +151,9 @@ class ActionExecutor:
                 message="Rollback workflow would be started.",
             )
 
+        if self.rollback_target == "deployment":
+            return self._rollback_deployment()
+
         try:
             current_version = get_production_version()
 
@@ -187,6 +211,9 @@ class ActionExecutor:
                 message="Deployment would be blocked.",
             )
 
+        if self.deployment_platform is not None:
+            return self._block_platform_deployment()
+
         return ActionResult(
             action=PolicyAction.BLOCK_DEPLOYMENT,
             status="BLOCKED",
@@ -195,4 +222,48 @@ class ActionExecutor:
                 "No external deployment system was contacted."
             ),
             details={"scope": "local_control_plane"},
+        )
+
+    def _block_platform_deployment(self) -> ActionResult:
+        platform = self.deployment_platform
+        try:
+            state = platform.block(BLOCK_REASON)
+        except Exception as exc:
+            return ActionResult(
+                action=PolicyAction.BLOCK_DEPLOYMENT,
+                status="FAILED",
+                message=f"Blocking {platform.target} failed: {exc}",
+                details={"scope": "kubernetes"},
+            )
+
+        return ActionResult(
+            action=PolicyAction.BLOCK_DEPLOYMENT,
+            status="BLOCKED",
+            message=(
+                f"Paused {platform.target} at revision {state['revision']}; "
+                "no new rollout starts until it is resumed."
+            ),
+            details={"scope": "kubernetes", **state},
+        )
+
+    def _rollback_deployment(self) -> ActionResult:
+        platform = self.deployment_platform
+        try:
+            state = platform.rollback()
+        except Exception as exc:
+            return ActionResult(
+                action=PolicyAction.ROLLBACK,
+                status="FAILED",
+                message=f"Rolling back {platform.target} failed: {exc}",
+                details={"scope": "kubernetes"},
+            )
+
+        return ActionResult(
+            action=PolicyAction.ROLLBACK,
+            status="COMPLETED",
+            message=(
+                f"Rolled back {platform.target} from revision "
+                f"{state['from_revision']} to revision {state['to_revision']}."
+            ),
+            details={"scope": "kubernetes", **state},
         )

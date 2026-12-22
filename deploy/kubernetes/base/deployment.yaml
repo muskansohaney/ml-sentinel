@@ -25,6 +25,9 @@ spec:
     spec:
       # The scheduled monitoring thread may take up to 30 s to stop.
       terminationGracePeriodSeconds: 40
+      # The API does not call the Kubernetes API unless the
+      # deployment-adapter component gives it a service account.
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

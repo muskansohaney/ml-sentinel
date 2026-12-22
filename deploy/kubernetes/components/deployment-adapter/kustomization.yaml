@@ -1,0 +1,9 @@
+# Opt-in: lets the API pod pause or roll back its own Deployment through the
+# Kubernetes adapter (src/ml_sentinel/control/kubernetes.py). Add it to an
+# overlay with `components: [../components/deployment-adapter]`.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml
+patches:
+  - path: service-account.yaml

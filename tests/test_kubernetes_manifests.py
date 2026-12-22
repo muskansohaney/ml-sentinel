@@ -136,3 +136,56 @@ def test_local_mlflow_matches_the_pinned_version():
     assert config["data"]["MLFLOW_TRACKING_URI"] == f"http://mlflow:{port}"
     assert any(arg == f"--port={port}" for arg in container["command"])
     assert "--serve-artifacts" in container["command"]
+
+
+ADAPTER_DIR = KUBE_DIR / "components" / "deployment-adapter"
+
+
+def test_api_gets_no_service_account_token_by_default():
+    deployment, _ = api_container(kustomization_resources(KUBE_DIR / "base"))
+
+    assert deployment["spec"]["template"]["spec"]["automountServiceAccountToken"] is False
+
+
+def test_adapter_component_grants_only_what_the_adapter_calls():
+    import inspect
+
+    import ml_sentinel.control.kubernetes as kubernetes
+
+    component = yaml.safe_load((ADAPTER_DIR / "kustomization.yaml").read_text())
+    assert component["kind"] == "Component"
+    documents = [
+        doc
+        for entry in component["resources"]
+        for doc in load_documents(ADAPTER_DIR / entry)
+    ]
+    role = find(documents, "Role", "ml-sentinel-deployment-adapter")
+    binding = find(documents, "RoleBinding", "ml-sentinel-deployment-adapter")
+    find(documents, "ServiceAccount", "ml-sentinel-api")
+
+    rules = {
+        (rule["resources"][0], tuple(rule.get("resourceNames", []))): set(rule["verbs"])
+        for rule in role["rules"]
+    }
+    default_deployment = (
+        inspect.signature(kubernetes.KubernetesDeploymentAdapter)
+        .parameters["deployment"]
+        .default
+    )
+    assert rules == {
+        ("deployments", (default_deployment,)): {"get", "patch"},
+        ("replicasets", ()): {"list"},
+    }
+    assert all(rule["apiGroups"] == ["apps"] for rule in role["rules"])
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": "ml-sentinel-api", "namespace": "ml-sentinel"}
+    ]
+
+    (patch_entry,) = component["patches"]
+    patch = yaml.safe_load((ADAPTER_DIR / patch_entry["path"]).read_text())
+    pod_spec = patch["spec"]["template"]["spec"]
+    assert patch["metadata"]["name"] == default_deployment
+    assert pod_spec == {
+        "serviceAccountName": "ml-sentinel-api",
+        "automountServiceAccountToken": True,
+    }

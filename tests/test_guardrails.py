@@ -188,8 +188,8 @@ def test_history_survives_a_restart_and_drops_old_entries(guard):
 
 
 def test_guard_policy_rejects_invalid_settings():
-    with pytest.raises(ValueError, match="Only RETRAIN and ROLLBACK"):
-        GuardPolicy(allowed_actions=frozenset({PolicyAction.BLOCK_DEPLOYMENT}))
+    with pytest.raises(ValueError, match="Only RETRAIN, ROLLBACK and BLOCK_DEPLOYMENT"):
+        GuardPolicy(allowed_actions=frozenset({PolicyAction.KEEP}))
     with pytest.raises(ValueError, match="at least one"):
         GuardPolicy(max_actions_per_day=0)
 

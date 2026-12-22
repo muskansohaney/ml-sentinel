@@ -5,6 +5,8 @@ unchanged. For a real executor, RETRAIN and ROLLBACK run only when the kill
 switch is off, the action is explicitly allowed, its cooldown has passed,
 the daily cap has room, and a person has approved the request. Otherwise
 the action is suppressed and the reason is returned for the audit log.
+BLOCK_DEPLOYMENT is guarded the same way when the executor has a deployment
+platform, because it then changes the cluster.
 """
 
 from __future__ import annotations
@@ -27,9 +29,11 @@ from ml_sentinel.control.approvals import (
 from ml_sentinel.policy.engine import PolicyAction
 
 
-# Actions that change which model serves. BLOCK_DEPLOYMENT only answers
-# locally and KEEP does nothing, so neither is guarded.
+# Actions that change which model serves. KEEP does nothing, and
+# BLOCK_DEPLOYMENT only answers locally unless the executor has a
+# deployment platform; see GuardedExecutor.guarded_actions.
 MODEL_CHANGING_ACTIONS = frozenset({PolicyAction.RETRAIN, PolicyAction.ROLLBACK})
+ALLOWABLE_ACTIONS = MODEL_CHANGING_ACTIONS | {PolicyAction.BLOCK_DEPLOYMENT}
 
 DEFAULT_KILL_SWITCH_PATH = Path("logs/actions.disabled")
 DEFAULT_STATE_PATH = Path("logs/action_state.json")
@@ -50,6 +54,7 @@ class GuardPolicy:
         default_factory=lambda: {
             PolicyAction.RETRAIN: timedelta(hours=24),
             PolicyAction.ROLLBACK: timedelta(hours=1),
+            PolicyAction.BLOCK_DEPLOYMENT: timedelta(hours=1),
         }
     )
     max_actions_per_day: int = 3
@@ -69,10 +74,12 @@ class GuardPolicy:
         for name, default in defaults.items():
             if getattr(self, name) is None:
                 object.__setattr__(self, name, default)
-        unsupported = set(self.allowed_actions) - MODEL_CHANGING_ACTIONS
+        unsupported = set(self.allowed_actions) - ALLOWABLE_ACTIONS
         if unsupported:
             names = sorted(action.value for action in unsupported)
-            raise ValueError(f"Only RETRAIN and ROLLBACK can be allowed: {names}")
+            raise ValueError(
+                f"Only RETRAIN, ROLLBACK and BLOCK_DEPLOYMENT can be allowed: {names}"
+            )
         if self.max_actions_per_day < 1:
             raise ValueError("max_actions_per_day must be at least one.")
 
@@ -101,8 +108,14 @@ class GuardedExecutor:
     def dry_run(self) -> bool:
         return self.executor.dry_run
 
+    @property
+    def guarded_actions(self) -> frozenset[PolicyAction]:
+        if getattr(self.executor, "deployment_platform", None) is not None:
+            return ALLOWABLE_ACTIONS
+        return MODEL_CHANGING_ACTIONS
+
     def execute(self, action: PolicyAction) -> ActionResult:
-        if self.executor.dry_run or action not in MODEL_CHANGING_ACTIONS:
+        if self.executor.dry_run or action not in self.guarded_actions:
             return self.executor.execute(action)
 
         with self._lock:

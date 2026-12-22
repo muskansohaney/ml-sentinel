@@ -78,7 +78,8 @@ Everything below runs locally without AWS. Actions that change models, such as r
 
 ### Automation
 - Retraining followed by validation and promotion when approved
-- Deployment blocking, local to ML Sentinel
+- Deployment blocking, local to ML Sentinel or by pausing the Kubernetes Deployment
+- A [Kubernetes adapter](#kubernetes-adapter) that pauses the API Deployment or rolls it back to its previous revision
 - Rollback when latency exceeds its threshold
 - Safeguards for real actions: a kill switch, an opt-in allowlist, per-action cooldowns, a daily cap, and per-request human approval
 
@@ -107,7 +108,8 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- A Kubernetes adapter, so deployment blocking and rollback act on the cluster; the [manifests](#kubernetes-deployment) only run the API
+- Wiring a real executor into the API: it always runs the policy in dry-run, so the Kubernetes adapter runs only from code that builds a guarded real executor
+- A cluster test of the manifests and the adapter; both are checked against schemas and a fake Kubernetes API
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
 ## Architecture
@@ -256,6 +258,36 @@ Plan for about 5 GB of free disk for the kind node, the API image, and the MLflo
 
 The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base` with an image from your registry and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
+### Kubernetes Adapter
+
+`KubernetesDeploymentAdapter` in `ml_sentinel.control.kubernetes` acts on the API's Deployment through the Kubernetes API, using `requests` and no Kubernetes client library:
+
+- **Block:** pauses the Deployment and annotates it with `ml-sentinel.io/blocked-reason` and `ml-sentinel.io/blocked-at`. A changed image or setting is recorded but does not roll out until a person runs `kubectl -n ml-sentinel rollout resume deployment/ml-sentinel-api`. ML Sentinel never resumes it.
+- **Roll back:** restores the pod template of the Deployment's previous revision, as `kubectl rollout undo` does. It refuses a paused Deployment or one with no earlier revision.
+
+Give the adapter to an `ActionExecutor` as `deployment_platform`. A real `BLOCK_DEPLOYMENT` then pauses the Deployment instead of only answering locally, and goes through every safeguard, including approval. `rollback_target` chooses what a real `ROLLBACK` reverts: `"model"` (the default) moves the MLflow `production` alias back as before, and `"deployment"` rolls back the Deployment instead and leaves the registry alone. Failures return `FAILED` with the API's message, and results carry `scope: kubernetes` with the Deployment's revision, images, and paused state.
+
+```python
+from ml_sentinel.control.actions import ActionExecutor
+from ml_sentinel.control.guardrails import GuardedExecutor, GuardPolicy
+from ml_sentinel.control.kubernetes import (
+    KubernetesConnection,
+    KubernetesDeploymentAdapter,
+    default_namespace,
+)
+from ml_sentinel.policy.engine import PolicyAction
+
+adapter = KubernetesDeploymentAdapter(
+    KubernetesConnection.in_cluster(), namespace=default_namespace()
+)
+executor = GuardedExecutor(
+    ActionExecutor(dry_run=False, deployment_platform=adapter),
+    GuardPolicy(allowed_actions=frozenset({PolicyAction.BLOCK_DEPLOYMENT})),
+)
+```
+
+By default the API pod gets no service account token. The opt-in `deploy/kubernetes/components/deployment-adapter` component adds a ServiceAccount and a Role limited to `get` and `patch` on the `ml-sentinel-api` Deployment and `list` on ReplicaSets; add it to an overlay with `components: [../components/deployment-adapter]`. Outside a pod, build a `KubernetesConnection` with the API server URL, a token, and a CA bundle. The tests run the adapter against a fake Kubernetes API, so no cluster is contacted.
+
 ## Drift Monitoring API
 
 `GET /monitoring/drift` compares the latest 1,000 locally stored prediction observations with the configured reference data after at least 30 observations have been collected. Successful predictions are recorded in the ignored `logs/monitoring.sqlite3` database; labeled predictions from the current model version provide model-quality metrics. Each read or write opens its own SQLite connection and closes it when done. When evaluation is available, the response includes aggregate and per-feature drift, quality, average and P95 latency, the model health score, model age, a policy action, and a stable reason code. The Prometheus `/metrics` endpoint exports observation counts, drift share, evaluation status, latency, health, and model age.
@@ -299,15 +331,15 @@ Actions run through a dry-run executor by default: they are recorded but do not 
 
 ### Safeguards for Real Actions
 
-`ReliabilityController` refuses a real (non-dry-run) `ActionExecutor` unless it is wrapped in `GuardedExecutor` from `ml_sentinel.control.guardrails`. Before a real `RETRAIN` or `ROLLBACK`, the guard checks, in order:
+`ReliabilityController` refuses a real (non-dry-run) `ActionExecutor` unless it is wrapped in `GuardedExecutor` from `ml_sentinel.control.guardrails`. Before a real `RETRAIN` or `ROLLBACK`, and before a real `BLOCK_DEPLOYMENT` when the executor has a [deployment platform](#kubernetes-adapter), the guard checks, in order:
 
 1. **Kill switch:** if `logs/actions.disabled` exists, no real action runs. It is checked on every decision, so creating the file stops actions without a restart.
 2. **Allowlist:** the action must be listed in `GuardPolicy.allowed_actions`, which is empty by default.
-3. **Cooldown:** a retrain runs at most once per 24 hours and a rollback at most once per hour.
+3. **Cooldown:** a retrain runs at most once per 24 hours, and a rollback or a cluster block at most once per hour.
 4. **Daily cap:** at most 3 real actions run in any 24 hours.
 5. **Approval:** a person must approve the request (on by default; `GuardPolicy.require_approval`).
 
-A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and the local-only `BLOCK_DEPLOYMENT` pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
+A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and a local-only `BLOCK_DEPLOYMENT` (no deployment platform) pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
 
 #### Approving a Real Action
 
