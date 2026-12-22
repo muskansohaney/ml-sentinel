@@ -1156,3 +1156,92 @@ def test_canary_traffic_percent_must_be_a_percentage(monkeypatch):
 
     monkeypatch.setenv("CANARY_TRAFFIC_PERCENT", "10")
     assert app_module._canary_traffic_percent() == 10.0
+
+
+def test_api_executor_is_dry_run_unless_real_actions_are_allowed():
+    import ml_sentinel.serving.app as app_module
+
+    def no_cluster():
+        raise AssertionError("a dry-run API must not connect to Kubernetes")
+
+    for setting in ("", " , "):
+        executor = app_module.build_action_executor(setting, connect=no_cluster)
+        assert executor.dry_run is True
+    assert app_module.ACTION_EXECUTOR.dry_run is True
+
+
+def test_api_accepts_only_deployment_actions():
+    import ml_sentinel.serving.app as app_module
+
+    def no_cluster():
+        raise AssertionError("invalid settings must fail before connecting")
+
+    for setting in ("RETRAIN", "ROLLBACK,KEEP", "rollbak"):
+        with pytest.raises(ValueError, match="ALLOWED_REAL_ACTIONS accepts only"):
+            app_module.build_action_executor(setting, connect=no_cluster)
+
+
+def test_api_real_actions_need_a_kubernetes_pod(monkeypatch):
+    import ml_sentinel.serving.app as app_module
+    from ml_sentinel.control.kubernetes import KubernetesError
+
+    monkeypatch.delenv("KUBERNETES_SERVICE_HOST", raising=False)
+
+    with pytest.raises(KubernetesError, match="Not running in a Kubernetes pod"):
+        app_module.build_action_executor("BLOCK_DEPLOYMENT")
+
+
+def test_api_runs_an_approved_rollback_on_its_deployment(
+    scheduled_audit_service,
+    monkeypatch,
+):
+    import ml_sentinel.control.actions as actions_module
+    from ml_sentinel.control.kubernetes import KubernetesConnection
+    from ml_sentinel.policy.engine import PolicyAction
+
+    from .test_kubernetes_adapter import SERVER, FakeKubernetesApi
+
+    app_module, _, recorded_events = scheduled_audit_service
+
+    def no_registry(*_args, **_kwargs):
+        raise AssertionError("the API must not move the MLflow alias")
+
+    monkeypatch.setattr(actions_module, "promote_model", no_registry)
+    # High latency makes the policy ask for a rollback.
+    monkeypatch.setattr(
+        app_module, "load_recent_latency", lambda *_args, **_kwargs: (900.0, 1200.0)
+    )
+    api = FakeKubernetesApi()
+    executor = app_module.build_action_executor(
+        " rollback ",
+        connect=lambda: KubernetesConnection(server=SERVER, token="t"),
+    )
+    executor.executor.deployment_platform._session = api
+    assert executor.policy.allowed_actions == {PolicyAction.ROLLBACK}
+    assert executor.executor.rollback_target == "deployment"
+    monkeypatch.setattr(app_module, "ACTION_EXECUTOR", executor)
+
+    app_module.evaluate_monitoring(scheduled=True)
+    (event,) = recorded_events()
+    assert event["action"] == "ROLLBACK"
+    assert event["status"] == "SUPPRESSED"
+    assert event["guard"] == "pending_approval"
+    assert api.calls == []
+
+    executor.approvals.approve(event["approval_id"], decided_by="operator")
+    # The decision is unchanged, but an action that ran is always audited.
+    app_module.evaluate_monitoring(scheduled=True)
+    events = recorded_events()
+    assert len(events) == 2
+    assert events[1]["status"] == "COMPLETED"
+    assert events[1]["approval_id"] == event["approval_id"]
+    assert "from revision 2 to revision 1" in events[1]["message"]
+    image = api.deployment["spec"]["template"]["spec"]["containers"][0]["image"]
+    assert image == "ml-sentinel:1"
+
+    # The cooldown suppresses the next attempt, and the unchanged decision
+    # is not recorded again before the heartbeat.
+    patches = sum(call["method"] == "PATCH" for call in api.calls)
+    app_module.evaluate_monitoring(scheduled=True)
+    assert len(recorded_events()) == 2
+    assert sum(call["method"] == "PATCH" for call in api.calls) == patches

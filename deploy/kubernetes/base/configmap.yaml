@@ -13,3 +13,7 @@ data:
   MONITORING_AUDIT_HEARTBEAT_SECONDS: "3600"
   SHADOW_CANARY_THRESHOLD: "0.02"
   CANARY_TRAFFIC_PERCENT: "0"
+  # Empty keeps every action dry-run. BLOCK_DEPLOYMENT and/or ROLLBACK
+  # (comma-separated) pause or roll back this Deployment after a person
+  # approves each request; needs the deployment-adapter component.
+  ALLOWED_REAL_ACTIONS: ""

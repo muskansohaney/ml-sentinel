@@ -25,6 +25,10 @@ from ml_sentinel.policy.engine import (
 
 DEFAULT_AUDIT_LOG_PATH: str | Path = "logs/decisions.jsonl"
 
+# Results of an action that ran or was attempted. These are always audited,
+# even when the caller asks to skip recording an unchanged decision.
+EXECUTED_STATUSES = frozenset({"COMPLETED", "BLOCKED", "FAILED"})
+
 
 @dataclass(frozen=True)
 class ControlDecision:
@@ -67,7 +71,8 @@ class ReliabilityController:
     ) -> ControlDecision:
         """Evaluate reliability signals, publish metrics, execute, and audit.
 
-        Set ``record`` to False to skip the audit event for this decision.
+        Set ``record`` to False to skip the audit event for this decision;
+        an action that ran or failed is recorded anyway.
         ``trigger`` is recorded in the audit event to show what started it.
         """
 
@@ -116,7 +121,7 @@ class ReliabilityController:
 
         result = self.executor.execute(action)
 
-        if record:
+        if record or result.status in EXECUTED_STATUSES:
             record_decision(
                 signals,
                 action,

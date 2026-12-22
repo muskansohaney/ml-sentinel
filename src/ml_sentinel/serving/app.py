@@ -70,7 +70,13 @@ from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.control.actions import ActionExecutor
 from ml_sentinel.control.canary import evaluate_canary
 from ml_sentinel.control.controller import ReliabilityController
-from ml_sentinel.policy.engine import evaluate_policy_with_reason
+from ml_sentinel.control.guardrails import GuardedExecutor, GuardPolicy
+from ml_sentinel.control.kubernetes import (
+    KubernetesConnection,
+    KubernetesDeploymentAdapter,
+    default_namespace,
+)
+from ml_sentinel.policy.engine import PolicyAction, evaluate_policy_with_reason
 from ml_sentinel.registry.model_registry import MODEL_NAME, model_age_days
 
 
@@ -116,6 +122,51 @@ CANARY_TRAFFIC_PERCENT_SETTING = _canary_traffic_percent()
 CANARY_TRAFFIC_PERCENT.set(CANARY_TRAFFIC_PERCENT_SETTING)
 
 logger = logging.getLogger(__name__)
+
+# Real actions the API may run. Both act on its own Kubernetes Deployment:
+# the API never moves the MLflow alias or retrains inside the pod.
+API_REAL_ACTIONS = frozenset({PolicyAction.BLOCK_DEPLOYMENT, PolicyAction.ROLLBACK})
+
+
+def build_action_executor(
+    allowed_setting: str,
+    connect=KubernetesConnection.in_cluster,
+) -> ActionExecutor | GuardedExecutor:
+    """Dry-run unless ``ALLOWED_REAL_ACTIONS`` names actions to run for real.
+
+    Real actions pause or roll back the API's Deployment through the
+    Kubernetes adapter and pass every safeguard, approval included.
+    """
+
+    names = {name.strip().upper() for name in allowed_setting.split(",")} - {""}
+    if not names:
+        return ActionExecutor(dry_run=True)
+
+    supported = sorted(action.value for action in API_REAL_ACTIONS)
+    unsupported = names - set(supported)
+    if unsupported:
+        raise ValueError(
+            f"ALLOWED_REAL_ACTIONS accepts only {supported}: {sorted(unsupported)}"
+        )
+    allowed = frozenset(PolicyAction(name) for name in names)
+    adapter = KubernetesDeploymentAdapter(connect(), namespace=default_namespace())
+    logger.warning(
+        "Real actions enabled for %s: %s, each after approval.",
+        adapter.target,
+        ", ".join(sorted(names)),
+    )
+    return GuardedExecutor(
+        ActionExecutor(
+            dry_run=False,
+            deployment_platform=adapter,
+            rollback_target="deployment",
+        ),
+        GuardPolicy(allowed_actions=allowed),
+    )
+
+
+# Built once so every evaluation shares the safeguards' lock and state.
+ACTION_EXECUTOR = build_action_executor(os.getenv("ALLOWED_REAL_ACTIONS", ""))
 
 
 @asynccontextmanager
@@ -744,8 +795,8 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
         production_predictions=production_predictions,
         model_age_days=current_model_age_days,
     )
-    # Route the decision through the dry-run controller so it is audited.
-    # No retraining, rollback, or deployment action is performed.
+    # Route the decision through the controller so it is audited. The
+    # executor is dry-run unless ALLOWED_REAL_ACTIONS is set.
     record = True
     if scheduled:
         planned_action, planned_reason = evaluate_policy_with_reason(
@@ -755,7 +806,7 @@ def _evaluate_monitoring(*, scheduled: bool = False) -> DriftMonitoringResponse:
             (planned_action.value, planned_reason, model_version)
         )
     decision = ReliabilityController(
-        executor=ActionExecutor(dry_run=True),
+        executor=ACTION_EXECUTOR,
         audit_log_path=str(DECISION_LOG_PATH),
     ).evaluate_and_act(
         snapshot.signals,

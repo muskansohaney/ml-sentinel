@@ -50,7 +50,7 @@ Verify
 
 ## Capabilities
 
-Everything below runs locally without AWS. Actions that change models, such as retraining, promotion, and rollback, are implemented but run in dry-run mode by default; the local API only records them. Real actions must pass the safeguards in [Safeguards for Real Actions](#safeguards-for-real-actions).
+Everything below runs locally without AWS. Actions that change models, such as retraining, promotion, and rollback, are implemented but run in dry-run mode by default; the API only records them unless [real actions are enabled](#real-actions-from-the-api). Real actions must pass the safeguards in [Safeguards for Real Actions](#safeguards-for-real-actions).
 
 ### Model Lifecycle
 - Experiment tracking and model versioning with MLflow
@@ -108,8 +108,8 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- Wiring a real executor into the API: it always runs the policy in dry-run, so the Kubernetes adapter runs only from code that builds a guarded real executor
-- A cluster test of the manifests and the adapter; both are checked against schemas and a fake Kubernetes API
+- A cluster test of the manifests, the adapter, and real actions from the API; all are checked against schemas and a fake Kubernetes API
+- Real retraining or MLflow alias rollback from the API; it can only pause or roll back its Deployment
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
 ## Architecture
@@ -294,9 +294,9 @@ By default the API pod gets no service account token. The opt-in `deploy/kuberne
 
 The API also runs the same evaluation in the background every `MONITORING_INTERVAL_SECONDS` (60 by default), so metrics, alerts, and the audit log stay current without requests; set it to `0` to disable the schedule. A failed scheduled evaluation is logged and retried at the next interval, and scheduled and requested evaluations never run at the same time. Each API process runs its own schedule.
 
-To limit audit log growth, a scheduled evaluation is recorded only when its action, reason code, or model version differs from the last scheduled decision recorded, or when `MONITORING_AUDIT_HEARTBEAT_SECONDS` (3600 by default) has passed since then. A steady system therefore adds about 24 scheduled audit events per day instead of one per evaluation; set the heartbeat to `0` to record every scheduled evaluation. Metrics are still updated on every evaluation, and decisions requested through `/monitoring/drift` are always recorded.
+To limit audit log growth, a scheduled evaluation is recorded only when its action, reason code, or model version differs from the last scheduled decision recorded, or when `MONITORING_AUDIT_HEARTBEAT_SECONDS` (3600 by default) has passed since then. A steady system therefore adds about 24 scheduled audit events per day instead of one per evaluation; set the heartbeat to `0` to record every scheduled evaluation. Metrics are still updated on every evaluation, and decisions requested through `/monitoring/drift` are always recorded. An action that ran or failed (`COMPLETED`, `BLOCKED`, or `FAILED`) is always recorded too, even when its decision is unchanged.
 
-Reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision.
+By default, reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision. See [Real Actions from the API](#real-actions-from-the-api) to let the API pause or roll back its Kubernetes Deployment.
 
 ## Shadow Canary
 
@@ -339,7 +339,30 @@ Actions run through a dry-run executor by default: they are recorded but do not 
 4. **Daily cap:** at most 3 real actions run in any 24 hours.
 5. **Approval:** a person must approve the request (on by default; `GuardPolicy.require_approval`).
 
-A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and a local-only `BLOCK_DEPLOYMENT` (no deployment platform) pass through unchanged. The local API always uses a dry-run executor, so the safeguards do not change its behavior.
+A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and a local-only `BLOCK_DEPLOYMENT` (no deployment platform) pass through unchanged. The API uses a dry-run executor unless `ALLOWED_REAL_ACTIONS` is set, so by default the safeguards do not change its behavior.
+
+#### Real Actions from the API
+
+The API builds its executor once at startup from `ALLOWED_REAL_ACTIONS`, a comma-separated list that is empty by default. Empty keeps every action dry-run, exactly as before. It accepts only `BLOCK_DEPLOYMENT` and `ROLLBACK`; anything else stops the API at startup.
+
+When it names actions, the API wraps a real `ActionExecutor` in `GuardedExecutor` with those actions allowed, so every safeguard applies, approval included. Both actions act on the API's own Deployment through the [Kubernetes adapter](#kubernetes-adapter): `BLOCK_DEPLOYMENT` pauses it, and `ROLLBACK` restores its previous revision. The API never moves the MLflow `production` alias and never retrains; a `RETRAIN` decision is suppressed with `not_allowed`. Real actions need the pod's service account, so the API exits at startup outside a pod or without the `deployment-adapter` component.
+
+To enable rollbacks on a cluster, add the component to your overlay and set the setting, either in the overlay or on a running cluster (a later `kubectl apply -k` resets a value set this way):
+
+```bash
+kubectl -n ml-sentinel patch configmap ml-sentinel-config \
+  --patch '{"data": {"ALLOWED_REAL_ACTIONS": "ROLLBACK"}}'
+kubectl -n ml-sentinel rollout restart deployment/ml-sentinel-api
+```
+
+Approve requests from inside the pod, where `logs/` is the API's volume:
+
+```bash
+kubectl -n ml-sentinel exec deploy/ml-sentinel-api -- \
+  python -m ml_sentinel.control.approvals approve <id> --by <name>
+```
+
+A rollback restores the previous pod template, so the pod restarts, and settings set in the template's `env` revert with it; ConfigMap values do not. Rolling back to a revision from before the component was added also removes the service account, so later real actions fail until it is restored. Safeguard state, approvals, and the audit log live on the volume, so cooldowns survive the restart. A paused Deployment cannot be rolled back until a person resumes it; the attempt is recorded as `FAILED`.
 
 #### Approving a Real Action
 
@@ -381,10 +404,10 @@ Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability
 | `MLShadowCandidateBlocked` | The shadow canary would block the candidate | 5m | 600 s |
 | `MLCanaryFallback` | A request routed to the candidate failed and production served it, within the last 5 minutes | 1m | 600 s |
 
-Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless explicitly configured otherwise.
+Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless `ALLOWED_REAL_ACTIONS` includes `ROLLBACK`.
 
 Evaluated monitoring snapshots include a model health score from 0 to 1. The score combines labeled quality (40%), feature drift (20%), prediction drift (15%), and P95 latency (25%). Insufficient observations return no health score; the score is also exported as a Prometheus gauge and does not execute policy actions.
 
 Controller audit events record the health score used for each reliability decision, including `null` when it is unavailable. They include a policy reason code that explains which threshold or signal selected the action. A `trigger` field records what started the evaluation: `scheduled` for background evaluations, `request` for `/monitoring/drift` requests, and `null` for direct controller calls such as chaos runs. Events also preserve whether prediction drift was detected separately from feature drift, plus its score and threshold. Feature-drift entries include the aggregate drift share and thresholds, as well as each feature's score and detection status. Quality entries include the correct and incorrect labeled prediction counts with the observed value and policy threshold; latency entries include both the observed value and its threshold. Model age and its configured maximum are recorded when supplied.
 
-`BLOCK_DEPLOYMENT` returns a local `BLOCKED` result when not in dry-run mode; it does not contact or stop an external deployment system. A deployment-platform adapter remains future work.
+Without a deployment platform, a real `BLOCK_DEPLOYMENT` returns a local `BLOCKED` result and contacts no external system. With the [Kubernetes adapter](#kubernetes-adapter), it pauses the API Deployment.

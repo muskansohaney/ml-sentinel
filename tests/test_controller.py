@@ -306,3 +306,32 @@ def test_controller_records_trigger(isolated_audit_log):
     event = json.loads(isolated_audit_log.read_text())
     assert event["trigger"] == "request"
 
+
+
+def test_controller_always_records_an_action_that_ran(isolated_audit_log):
+    import json
+
+    from ml_sentinel.control.controller import EXECUTED_STATUSES
+
+    class StatusExecutor:
+        def __init__(self, status):
+            self.status = status
+
+        def execute(self, action):
+            return ActionResult(action=action, status=self.status, message="")
+
+    for status in ("DRY_RUN", "NO_OP", "SUPPRESSED"):
+        ReliabilityController(executor=StatusExecutor(status)).evaluate_and_act(
+            ReliabilitySignals(model_quality=0.4), record=False
+        )
+    assert not isolated_audit_log.exists()
+
+    for status in sorted(EXECUTED_STATUSES):
+        ReliabilityController(executor=StatusExecutor(status)).evaluate_and_act(
+            ReliabilitySignals(model_quality=0.4), record=False
+        )
+    statuses = [
+        json.loads(line)["status"]
+        for line in isolated_audit_log.read_text().splitlines()
+    ]
+    assert statuses == ["BLOCKED", "COMPLETED", "FAILED"]
