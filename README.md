@@ -108,7 +108,6 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- A cluster test of the manifests, the adapter, and real actions from the API; all are checked against schemas and a fake Kubernetes API
 - Real retraining or MLflow alias rollback from the API; it can only pause or roll back its Deployment
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
@@ -254,7 +253,11 @@ MLFLOW_TRACKING_URI=http://localhost:5000 python -m ml_sentinel.models.train \
 kubectl -n ml-sentinel port-forward svc/ml-sentinel-api 8000:8000
 ```
 
-Plan for about 5 GB of free disk for the kind node, the API image, and the MLflow image. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 400 MiB in a local measurement, under its 1 Gi limit.
+Keep the local port at 5000 when forwarding MLflow: the server accepts only the hosts in its `--allowed-hosts` list and answers `403 Invalid Host header` to others, such as `localhost:15000`.
+
+These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-adapter` component and `ALLOWED_REAL_ACTIONS=BLOCK_DEPLOYMENT,ROLLBACK`. The API served predictions and evaluated monitoring in the pod; the service account could get and patch only its own Deployment and list ReplicaSets. A rollback waited for approval, then moved the Deployment from revision 2 to revision 1, restarting the pod with the audit log and cooldown intact. A block, after approval, paused the Deployment and held back a later template change until `kubectl rollout resume`.
+
+Plan for about 5 GB of free disk for the kind node, the API image, and the MLflow image. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit.
 
 The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base` with an image from your registry and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
