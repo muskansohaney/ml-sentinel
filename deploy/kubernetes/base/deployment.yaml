@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-sentinel-api
+  labels:
+    app.kubernetes.io/name: ml-sentinel-api
+spec:
+  # One replica only: observations live in a SQLite file on a ReadWriteOnce
+  # volume, and each process runs its own monitoring schedule. Recreate
+  # stops the old pod before the new one opens the same files.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ml-sentinel-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ml-sentinel-api
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+        prometheus.io/path: /metrics
+    spec:
+      # The scheduled monitoring thread may take up to 30 s to stop.
+      terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: api
+          image: ml-sentinel:local
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: ml-sentinel-config
+          env:
+            - name: REFERENCE_DATA_PATH
+              value: /app/reference/reference.csv
+            # MLflow downloads model artifacts to temporary files.
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          # Loading the model from MLflow can take a while at startup.
+          startupProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          volumeMounts:
+            - name: state
+              mountPath: /app/logs
+            - name: reference
+              mountPath: /app/reference
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: ml-sentinel-state
+        # Created from data/reference/reference.csv; see the README.
+        - name: reference
+          configMap:
+            name: ml-sentinel-reference
+        - name: tmp
+          emptyDir: {}

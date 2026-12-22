@@ -1,0 +1,138 @@
+"""Keep the Kubernetes manifests consistent with the code and the image."""
+
+import re
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+KUBE_DIR = ROOT / "deploy" / "kubernetes"
+
+
+def load_documents(path):
+    return [doc for doc in yaml.safe_load_all(path.read_text()) if doc]
+
+
+def kustomization_resources(folder):
+    """Every resource a kustomization lists, following nested folders."""
+
+    kustomization = yaml.safe_load((folder / "kustomization.yaml").read_text())
+    documents = []
+    for entry in kustomization["resources"]:
+        target = (folder / entry).resolve()
+        assert target.exists(), f"{folder.name}: missing resource {entry}"
+        if target.is_dir():
+            documents.extend(kustomization_resources(target))
+        else:
+            documents.extend(load_documents(target))
+    return documents
+
+
+def find(documents, kind, name):
+    matches = [
+        doc
+        for doc in documents
+        if doc["kind"] == kind and doc["metadata"]["name"] == name
+    ]
+    assert len(matches) == 1, f"expected one {kind}/{name}"
+    return matches[0]
+
+
+def api_container(documents):
+    deployment = find(documents, "Deployment", "ml-sentinel-api")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    return deployment, container
+
+
+def dockerfile_value(pattern):
+    match = re.search(pattern, (ROOT / "Dockerfile").read_text(), re.MULTILINE)
+    assert match, pattern
+    return match.group(1)
+
+
+def env_names_read_by_code():
+    names = set()
+    for path in (ROOT / "src").rglob("*.py"):
+        names.update(re.findall(r'os\.getenv\(\s*"([A-Z_]+)"', path.read_text()))
+        names.update(re.findall(r'_path_setting\(\s*"([A-Z_]+)"', path.read_text()))
+    return names
+
+
+def test_overlays_list_existing_files_with_no_duplicates():
+    for overlay in ("base", "local"):
+        documents = kustomization_resources(KUBE_DIR / overlay)
+        keys = [(doc["kind"], doc["metadata"]["name"]) for doc in documents]
+        assert len(keys) == len(set(keys)), overlay
+
+
+def test_api_runs_one_replica_and_stops_before_replacing():
+    deployment, _ = api_container(kustomization_resources(KUBE_DIR / "base"))
+
+    # SQLite on a ReadWriteOnce volume and one monitoring schedule per process.
+    assert deployment["spec"]["replicas"] == 1
+    assert deployment["spec"]["strategy"]["type"] == "Recreate"
+
+
+def test_api_matches_the_container_image():
+    deployment, container = api_container(kustomization_resources(KUBE_DIR / "base"))
+    pod_security = deployment["spec"]["template"]["spec"]["securityContext"]
+
+    port = int(dockerfile_value(r"^EXPOSE (\d+)"))
+    assert container["ports"][0]["containerPort"] == port
+    assert f'"--port", "{port}"' in (ROOT / "Dockerfile").read_text()
+
+    uid = int(dockerfile_value(r"--uid (\d+)"))
+    assert pod_security["runAsUser"] == uid
+    assert pod_security["fsGroup"] == uid
+
+    # The image's WORKDIR is /app, and the code writes its state to logs/.
+    assert dockerfile_value(r"^WORKDIR (\S+)") == "/app"
+    mounts = {mount["name"]: mount["mountPath"] for mount in container["volumeMounts"]}
+    assert mounts["state"] == "/app/logs"
+
+
+def test_api_probes_use_the_health_endpoint():
+    _, container = api_container(kustomization_resources(KUBE_DIR / "base"))
+    app_source = (ROOT / "src" / "ml_sentinel" / "serving" / "app.py").read_text()
+    assert '@app.get("/health")' in app_source
+
+    for probe in ("startupProbe", "readinessProbe", "livenessProbe"):
+        assert container[probe]["httpGet"]["path"] == "/health", probe
+        assert container[probe]["httpGet"]["port"] == "http", probe
+
+
+def test_every_configured_setting_is_read_by_the_code():
+    documents = kustomization_resources(KUBE_DIR / "base")
+    _, container = api_container(documents)
+    config = find(documents, "ConfigMap", "ml-sentinel-config")
+
+    configured = set(config["data"]) | {item["name"] for item in container["env"]}
+    configured.discard("HOME")  # Read by MLflow and Python, not this project.
+    unread = configured - env_names_read_by_code()
+    assert not unread, f"settings nothing reads: {sorted(unread)}"
+
+
+def test_reference_data_path_points_into_its_mount():
+    _, container = api_container(kustomization_resources(KUBE_DIR / "base"))
+    env = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+    mounts = {mount["name"]: mount["mountPath"] for mount in container["volumeMounts"]}
+
+    assert Path(env["REFERENCE_DATA_PATH"]).parent == Path(mounts["reference"])
+
+
+def test_local_mlflow_matches_the_pinned_version():
+    documents = kustomization_resources(KUBE_DIR / "local")
+    deployment = find(documents, "Deployment", "mlflow")
+    (container,) = deployment["spec"]["template"]["spec"]["containers"]
+    config = find(documents, "ConfigMap", "ml-sentinel-config")
+    service = find(documents, "Service", "mlflow")
+
+    pinned = re.search(
+        r"^mlflow==(\S+)$", (ROOT / "requirements.txt").read_text(), re.MULTILINE
+    ).group(1)
+    assert container["image"].endswith(f":v{pinned}")
+
+    port = service["spec"]["ports"][0]["port"]
+    assert config["data"]["MLFLOW_TRACKING_URI"] == f"http://mlflow:{port}"
+    assert any(arg == f"--port={port}" for arg in container["command"])
+    assert "--serve-artifacts" in container["command"]

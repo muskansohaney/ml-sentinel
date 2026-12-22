@@ -1,0 +1,11 @@
+# Observations, the audit log, and safeguard state (logs/ in the image).
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ml-sentinel-state
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

@@ -107,7 +107,7 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
 ### Not Yet Built
-- An adapter for an external deployment platform
+- A Kubernetes adapter, so deployment blocking and rollback act on the cluster; the [manifests](#kubernetes-deployment) only run the API
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
 ## Architecture
@@ -165,6 +165,7 @@ Technologies in use:
 - Prometheus
 - Grafana
 - Docker
+- Kubernetes manifests with Kustomize
 - GitHub Actions
 - pytest
 
@@ -224,6 +225,36 @@ The test suite includes a local MLflow acceptance path that trains and registers
 `pytest.ini` filters a few known warnings from third-party libraries, so a clean run reports no warnings. A warning that appears points at new project code or a dependency change and is worth checking.
 
 `requirements.txt` contains runtime dependencies; `requirements-dev.txt` adds test dependencies. The serving container expects a reachable MLflow tracking store with a model assigned to the `production` alias. Configure `MLFLOW_TRACKING_URI` for that store when running the image. The API checks the `production` alias at most once every `MODEL_REFRESH_INTERVAL_SECONDS` (60 by default) when requests arrive and reloads the model if the alias has moved; if the registry is unavailable it keeps serving the current version. The API never changes the alias; building the image does not provision or modify a model registry.
+
+## Kubernetes Deployment
+
+`deploy/kubernetes` holds Kustomize manifests for running the API on a cluster:
+
+- `base`: the `ml-sentinel` namespace, the API Deployment and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
+- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file.
+
+The API runs as one replica with the `Recreate` strategy: observations are a SQLite file on a `ReadWriteOnce` volume, and each process runs its own monitoring schedule. It runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Prometheus scrape annotations point at `/metrics`.
+
+The reference data is DVC-tracked and not in the image, so the API reads it from a ConfigMap you create. The API exits at startup until the registry has a model under the `production` alias, so the pod restarts until one is registered.
+
+```bash
+kind create cluster --config deploy/kubernetes/local/kind-cluster.yaml
+docker build --tag ml-sentinel:local .
+kind load docker-image ml-sentinel:local --name ml-sentinel
+kubectl apply -k deploy/kubernetes/local
+kubectl -n ml-sentinel create configmap ml-sentinel-reference \
+  --from-file=reference.csv=data/reference/reference.csv
+kubectl -n ml-sentinel port-forward svc/mlflow 5000:5000
+# In another shell: train and register into the cluster's registry, then
+# assign the production alias (for example in the MLflow UI).
+MLFLOW_TRACKING_URI=http://localhost:5000 python -m ml_sentinel.models.train \
+  --data data/reference/reference.csv --output models/cluster-model.joblib
+kubectl -n ml-sentinel port-forward svc/ml-sentinel-api 8000:8000
+```
+
+Plan for about 5 GB of free disk for the kind node, the API image, and the MLflow image. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 400 MiB in a local measurement, under its 1 Gi limit.
+
+The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base` with an image from your registry and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
 ## Drift Monitoring API
 
