@@ -6,3 +6,8 @@ namespace: ml-sentinel
 resources:
   - ../base
   - mlflow.yaml
+# Use the image built locally and loaded with `kind load docker-image`.
+images:
+  - name: ghcr.io/muskansohaney/ml-sentinel
+    newName: ml-sentinel
+    newTag: local

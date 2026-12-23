@@ -189,3 +189,32 @@ def test_adapter_component_grants_only_what_the_adapter_calls():
         "serviceAccountName": "ml-sentinel-api",
         "automountServiceAccountToken": True,
     }
+
+
+def test_images_match_ci_publishing_and_local_builds():
+    import subprocess
+
+    _, container = api_container(kustomization_resources(KUBE_DIR / "base"))
+    repository, _, tag = container["image"].rpartition(":")
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    steps = workflow["jobs"]["docker-build"]["steps"]
+    meta = next(step for step in steps if step.get("id") == "meta")
+
+    # CI publishes to ghcr.io/<owner>/<repo>; the base pulls that image.
+    assert meta["with"]["images"] == "ghcr.io/${{ github.repository }}"
+    remote = subprocess.run(
+        ["git", "remote", "get-url", "origin"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if remote:
+        slug = re.sub(r"(\.git)?$", "", re.split(r"github\.com[:/]", remote)[-1])
+        assert repository == f"ghcr.io/{slug.lower()}"
+    assert tag == "latest"
+
+    # The local overlay swaps in the image built and loaded into kind.
+    local = yaml.safe_load((KUBE_DIR / "local" / "kustomization.yaml").read_text())
+    assert local["images"] == [
+        {"name": repository, "newName": "ml-sentinel", "newTag": "local"}
+    ]

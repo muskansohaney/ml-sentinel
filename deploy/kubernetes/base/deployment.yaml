@@ -37,7 +37,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: api
-          image: ml-sentinel:local
+          # Published by CI on each push to main. Pin a `sha-<commit>` tag in
+          # an overlay (kustomize edit set image) instead of `latest`.
+          image: ghcr.io/muskansohaney/ml-sentinel:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

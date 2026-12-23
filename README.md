@@ -219,7 +219,7 @@ See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
-The GitHub Actions workflow runs the test suite and builds the container image on pushes to `main`, pull requests targeting `main`, and manual dispatches. To run the same checks locally:
+The GitHub Actions workflow runs the test suite and builds the container image on pushes to `main`, pull requests targeting `main`, and manual dispatches. Pushes to `main` also publish the image to the GitHub Container Registry as `ghcr.io/muskansohaney/ml-sentinel`, tagged `latest` and `sha-<short commit>`; pull requests and manual runs only build it. To run the same checks locally:
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -237,8 +237,8 @@ The test suite includes a local MLflow acceptance path that trains and registers
 
 `deploy/kubernetes` holds Kustomize manifests for running the API on a cluster:
 
-- `base`: the `ml-sentinel` namespace, the API Deployment and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
-- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file.
+- `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
+- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
 
 The API runs as one replica with the `Recreate` strategy: observations are a SQLite file on a `ReadWriteOnce` volume, and each process runs its own monitoring schedule. It runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Prometheus scrape annotations point at `/metrics`.
 
@@ -265,7 +265,7 @@ These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-ad
 
 Plan for about 5 GB of free disk for the kind node, the API image, and the MLflow image. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit.
 
-The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base` with an image from your registry and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
+The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base`, pin the image to a published commit with `kustomize edit set image ghcr.io/muskansohaney/ml-sentinel:sha-<commit>` in your overlay rather than relying on `latest`, and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
 ### Kubernetes Adapter
 
