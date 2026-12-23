@@ -209,7 +209,13 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 🚧 Under active development.
 
-The local reliability loop runs end to end: the API serves the production model, optionally sends a share of predictions to a candidate, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test. See [Not Yet Built](#not-yet-built) for the remaining gaps.
+The local reliability loop runs end to end: the API serves the production model, optionally sends a share of predictions to a candidate, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test.
+
+The API also runs on Kubernetes. The [manifests](#kubernetes-deployment) and the [Kubernetes adapter](#kubernetes-adapter) were tested on a local kind cluster with an in-cluster MLflow server. With [real actions enabled](#real-actions-from-the-api), the API paused and rolled back its own Deployment, each only after a person approved it.
+
+By default, every action is dry-run: decisions are audited, but nothing is retrained, rolled back, or blocked. Real actions are opt-in and pass the [safeguards](#safeguards-for-real-actions), approval included. The API itself never retrains or moves the MLflow `production` alias.
+
+See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
