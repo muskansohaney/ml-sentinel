@@ -1,7 +1,8 @@
 """Human approval requests for real model-changing actions.
 
 The guard asks for approval by creating a request; a person approves or
-rejects it with this module's command line. Approving runs nothing: the
+rejects it with this module's command line, or through the API's
+``/approvals`` endpoints when ``APPROVAL_TOKEN`` is set. Approving runs nothing: the
 action runs at the next decision that asks for it, and each approval is
 used once. Requests expire, so a stale approval cannot run later.
 
@@ -40,6 +41,10 @@ OPEN_STATUSES = (PENDING, APPROVED, REJECTED)
 
 class ApprovalError(ValueError):
     """An approval request cannot be changed as asked."""
+
+
+class ApprovalNotFound(ApprovalError):
+    """No request has the given id."""
 
 
 class ApprovalStore:
@@ -102,6 +107,25 @@ class ApprovalStore:
     def reject(self, request_id: str, decided_by: str) -> dict[str, Any]:
         return self._decide(request_id, REJECTED, decided_by)
 
+    def pending_counts(self) -> dict[str, int]:
+        """Count unexpired pending requests per action, without writing.
+
+        Safe to call often, for example on every metrics scrape: it never
+        creates the file and reads it only after an atomic replace.
+        """
+
+        if not self.path.exists():
+            return {}
+        records = json.loads(self.path.read_text(encoding="utf-8"))["requests"]
+        now = self._clock()
+        counts: dict[str, int] = {}
+        for record in records:
+            if record["status"] == PENDING and now < datetime.fromisoformat(
+                record["expires_at"]
+            ):
+                counts[record["action"]] = counts.get(record["action"], 0) + 1
+        return counts
+
     def list(self) -> list[dict[str, Any]]:
         with self._records() as records:
             return [dict(record) for record in records]
@@ -127,7 +151,7 @@ class ApprovalStore:
                 record["decided_at"] = self._clock().isoformat()
                 record["decided_by"] = decided_by
                 return dict(record)
-        raise ApprovalError(f"No approval request has the id {request_id}.")
+        raise ApprovalNotFound(f"No approval request has the id {request_id}.")
 
     @contextmanager
     def _records(self) -> Iterator[list[dict[str, Any]]]:

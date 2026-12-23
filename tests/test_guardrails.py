@@ -340,3 +340,22 @@ def test_default_paths_are_redirected_away_from_logs(tmp_path):
     assert policy.state_path == tmp_path / "action_state.json"
     assert policy.approvals_path == tmp_path / "approvals.json"
     assert ApprovalStore().path == tmp_path / "approvals.json"
+
+
+def test_pending_counts_read_without_writing(tmp_path):
+    from ml_sentinel.control.approvals import ApprovalStore
+
+    clock = Clock()
+    store = ApprovalStore(tmp_path / "approvals.json", clock=clock)
+    assert store.pending_counts() == {}
+    assert not (tmp_path / "approvals.json").exists()
+
+    store.request("ROLLBACK")
+    store.request("RETRAIN")
+    store.approve(store.request("RETRAIN")["id"], "operator")
+    before = (tmp_path / "approvals.json").read_text()
+    assert store.pending_counts() == {"ROLLBACK": 1}
+
+    clock.advance(hours=25)
+    assert store.pending_counts() == {}
+    assert (tmp_path / "approvals.json").read_text() == before

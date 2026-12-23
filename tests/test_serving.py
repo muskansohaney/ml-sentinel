@@ -1245,3 +1245,96 @@ def test_api_runs_an_approved_rollback_on_its_deployment(
     app_module.evaluate_monitoring(scheduled=True)
     assert len(recorded_events()) == 2
     assert sum(call["method"] == "PATCH" for call in api.calls) == patches
+
+
+APPROVAL_TEST_TOKEN = "test-approval-token-0123456789"
+
+
+def pending_approval_metric(client, action):
+    for line in client.get("/metrics").text.splitlines():
+        if line.startswith(f'ml_sentinel_pending_approvals{{action="{action}"}}'):
+            return float(line.split()[-1])
+    return None
+
+
+def test_approval_endpoints_are_disabled_without_a_token(client, monkeypatch):
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "APPROVAL_TOKEN", None)
+
+    response = client.get(
+        "/approvals", headers={"Authorization": f"Bearer {APPROVAL_TEST_TOKEN}"}
+    )
+    assert response.status_code == 403
+    assert "APPROVAL_TOKEN" in response.json()["detail"]
+
+
+def test_approval_endpoints_require_the_token(client, monkeypatch):
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "APPROVAL_TOKEN", APPROVAL_TEST_TOKEN)
+
+    for headers in (
+        {},
+        {"Authorization": "Bearer wrong-token-0123456789"},
+        {"Authorization": APPROVAL_TEST_TOKEN},
+        {"Authorization": f"Basic {APPROVAL_TEST_TOKEN}"},
+    ):
+        response = client.get("/approvals", headers=headers)
+        assert response.status_code == 401, headers
+        assert response.headers["WWW-Authenticate"] == "Bearer"
+    response = client.post("/approvals/abc/approve", json={"by": "x"})
+    assert response.status_code == 401
+
+
+def test_approval_token_must_be_long_enough():
+    import ml_sentinel.serving.app as app_module
+
+    assert app_module._approval_token("  ") is None
+    assert app_module._approval_token(f" {APPROVAL_TEST_TOKEN} ") == APPROVAL_TEST_TOKEN
+    with pytest.raises(ValueError, match="at least 16 characters"):
+        app_module._approval_token("short-token")
+
+
+def test_approvals_can_be_decided_through_the_api(client, monkeypatch):
+    import ml_sentinel.serving.app as app_module
+    from ml_sentinel.control.approvals import ApprovalStore
+
+    monkeypatch.setattr(app_module, "APPROVAL_TOKEN", APPROVAL_TEST_TOKEN)
+    auth = {"Authorization": f"Bearer {APPROVAL_TEST_TOKEN}"}
+    assert pending_approval_metric(client, "ROLLBACK") == 0
+
+    rollback = ApprovalStore().request("ROLLBACK")
+    block = ApprovalStore().request("BLOCK_DEPLOYMENT")
+    assert pending_approval_metric(client, "ROLLBACK") == 1
+    assert pending_approval_metric(client, "BLOCK_DEPLOYMENT") == 1
+
+    listed = client.get("/approvals", headers=auth).json()["requests"]
+    assert {record["id"] for record in listed} == {rollback["id"], block["id"]}
+
+    response = client.post(
+        f"/approvals/{rollback['id']}/approve", headers=auth, json={"by": " operator "}
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "approved"
+    assert response.json()["decided_by"] == "operator"
+    assert pending_approval_metric(client, "ROLLBACK") == 0
+
+    response = client.post(
+        f"/approvals/{block['id']}/reject", headers=auth, json={"by": "operator"}
+    )
+    assert response.json()["status"] == "rejected"
+    assert pending_approval_metric(client, "BLOCK_DEPLOYMENT") == 0
+
+    again = client.post(
+        f"/approvals/{rollback['id']}/approve", headers=auth, json={"by": "operator"}
+    )
+    assert again.status_code == 409
+    missing = client.post("/approvals/missing/approve", headers=auth, json={"by": "x"})
+    assert missing.status_code == 404
+    unnamed = client.post(
+        f"/approvals/{block['id']}/approve", headers=auth, json={"by": ""}
+    )
+    assert unnamed.status_code == 422
+    # The guard uses the API's approval exactly as one made on the command line.
+    assert ApprovalStore().take_approved("ROLLBACK")["id"] == rollback["id"]

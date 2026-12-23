@@ -169,3 +169,10 @@ RELIABILITY_ACTION = Gauge(
     "Last reliability policy action taken.",
     ["action"],
 )
+
+
+PENDING_APPROVALS = Gauge(
+    "ml_sentinel_pending_approvals",
+    "Real actions waiting for a person to approve or reject them.",
+    ["action"],
+)

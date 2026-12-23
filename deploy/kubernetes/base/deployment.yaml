@@ -50,6 +50,15 @@ spec:
           env:
             - name: REFERENCE_DATA_PATH
               value: /app/reference/reference.csv
+            # Enables the /approvals endpoints when the Secret exists:
+            # kubectl -n ml-sentinel create secret generic ml-sentinel-approval
+            #   --from-literal=token="$(openssl rand -hex 24)"
+            - name: APPROVAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: ml-sentinel-approval
+                  key: token
+                  optional: true
             # MLflow downloads model artifacts to temporary files.
             - name: HOME
               value: /tmp

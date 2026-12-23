@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import random
@@ -10,7 +11,7 @@ from contextlib import asynccontextmanager
 import pandas as pd
 import mlflow
 import mlflow.sklearn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
@@ -50,6 +51,7 @@ from ml_sentinel.monitoring.metrics import (
     MODEL_HEALTH_SCORE,
     MONITORING_OBSERVATION_COUNT,
     MONITORING_QUALITY_OBSERVATION_COUNT,
+    PENDING_APPROVALS,
     PREDICTION_COUNT,
     PREDICTION_ERRORS,
     PREDICTION_LATENCY,
@@ -69,6 +71,11 @@ from ml_sentinel.monitoring.service import (
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.control.actions import ActionExecutor
 from ml_sentinel.control.canary import evaluate_canary
+from ml_sentinel.control.approvals import (
+    ApprovalError,
+    ApprovalNotFound,
+    ApprovalStore,
+)
 from ml_sentinel.control.controller import ReliabilityController
 from ml_sentinel.control.guardrails import GuardedExecutor, GuardPolicy
 from ml_sentinel.control.kubernetes import (
@@ -167,6 +174,29 @@ def build_action_executor(
 
 # Built once so every evaluation shares the safeguards' lock and state.
 ACTION_EXECUTOR = build_action_executor(os.getenv("ALLOWED_REAL_ACTIONS", ""))
+
+MIN_APPROVAL_TOKEN_LENGTH = 16
+
+
+def _approval_token(value: str) -> str | None:
+    """The token the /approvals endpoints require, or None to disable them."""
+
+    token = value.strip()
+    if token and len(token) < MIN_APPROVAL_TOKEN_LENGTH:
+        raise ValueError(
+            f"APPROVAL_TOKEN must have at least {MIN_APPROVAL_TOKEN_LENGTH} characters."
+        )
+    return token or None
+
+
+APPROVAL_TOKEN = _approval_token(os.getenv("APPROVAL_TOKEN", ""))
+
+
+def approval_store() -> ApprovalStore:
+    """The safeguards' store when real actions are enabled, else the default."""
+
+    store = getattr(ACTION_EXECUTOR, "approvals", None)
+    return store if store is not None else ApprovalStore()
 
 
 @asynccontextmanager
@@ -545,9 +575,89 @@ def health():
     }
 
 
+def require_approval_token(authorization: str | None = Header(default=None)) -> None:
+    """Allow a request only with ``Authorization: Bearer <APPROVAL_TOKEN>``."""
+
+    if APPROVAL_TOKEN is None:
+        raise HTTPException(
+            status_code=403,
+            detail="Approval endpoints are disabled; set APPROVAL_TOKEN to enable them.",
+        )
+    scheme, _, presented = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not hmac.compare_digest(
+        presented.strip().encode(), APPROVAL_TOKEN.encode()
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="A valid approval token is required.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+class ApprovalDecision(BaseModel):
+    by: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/approvals", dependencies=[Depends(require_approval_token)])
+def list_approvals():
+    """List approval requests, as the approvals command line does."""
+
+    return {"requests": approval_store().list()}
+
+
+@app.post(
+    "/approvals/{request_id}/approve",
+    dependencies=[Depends(require_approval_token)],
+)
+def approve_request(request_id: str, decision: ApprovalDecision):
+    """Approve a pending request; the action runs at its next decision."""
+
+    return _decide_request(approval_store().approve, request_id, decision)
+
+
+@app.post(
+    "/approvals/{request_id}/reject",
+    dependencies=[Depends(require_approval_token)],
+)
+def reject_request(request_id: str, decision: ApprovalDecision):
+    """Reject a pending request until it expires."""
+
+    return _decide_request(approval_store().reject, request_id, decision)
+
+
+def _decide_request(decide, request_id: str, decision: ApprovalDecision) -> dict:
+    try:
+        record = decide(request_id, decision.by.strip())
+    except ApprovalNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ApprovalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    logger.warning(
+        "Approval request %s for %s %s by %s through the API.",
+        request_id,
+        record["action"],
+        record["status"],
+        record["decided_by"],
+    )
+    return record
+
+
+def publish_pending_approvals() -> None:
+    """Export pending approval requests so an alert can tell a person."""
+
+    try:
+        counts = approval_store().pending_counts()
+    except (OSError, ValueError, KeyError):
+        logger.exception("Could not read approval requests for metrics.")
+        return
+    for action in sorted({action.value for action in API_REAL_ACTIONS} | set(counts)):
+        PENDING_APPROVALS.labels(action=action).set(counts.get(action, 0))
+
+
 @app.get("/metrics")
 def metrics():
     """Expose Prometheus metrics."""
+    publish_pending_approvals()
     return Response(
         content=generate_latest(),
         media_type=CONTENT_TYPE_LATEST,

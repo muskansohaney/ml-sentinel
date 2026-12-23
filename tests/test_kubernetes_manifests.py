@@ -226,6 +226,7 @@ MONITORING_DIR = KUBE_DIR / "local" / "monitoring"
 def test_cluster_monitoring_uses_the_project_alerts_and_dashboard():
     copies = {
         "ml-sentinel-alerts.yml": "monitoring/prometheus/rules/ml-sentinel-alerts.yml",
+        "alertmanager.yml": "monitoring/alertmanager/alertmanager.yml",
         "ml-sentinel-reliability.json": (
             "monitoring/grafana/dashboards/ml-sentinel-reliability.json"
         ),
@@ -266,7 +267,7 @@ def test_cluster_monitoring_matches_compose_versions_and_wiring():
     )
     prometheus_service = find(documents, "Service", "prometheus")
 
-    for name in ("prometheus", "grafana"):
+    for name in ("prometheus", "alertmanager", "grafana"):
         deployment = find(documents, "Deployment", name)
         pod = deployment["spec"]["template"]["spec"]
         (container,) = pod["containers"]
@@ -285,3 +286,29 @@ def test_cluster_monitoring_matches_compose_versions_and_wiring():
     (source,) = datasource["datasources"]
     port = prometheus_service["spec"]["ports"][0]["port"]
     assert source["url"] == f"http://prometheus:{port}"
+
+
+def test_prometheus_sends_alerts_to_alertmanager():
+    documents = kustomization_resources(MONITORING_DIR)
+    service = find(documents, "Service", "alertmanager")
+    port = service["spec"]["ports"][0]["port"]
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    assert f"{port}:{port}" in compose["alertmanager"]["ports"]
+
+    for path in (
+        ROOT / "monitoring" / "prometheus" / "prometheus.yml",
+        MONITORING_DIR / "files" / "prometheus.yml",
+    ):
+        config = yaml.safe_load(path.read_text())
+        (manager,) = config["alerting"]["alertmanagers"]
+        assert manager["static_configs"] == [{"targets": [f"alertmanager:{port}"]}]
+
+
+def test_approval_token_comes_from_an_optional_secret():
+    _, container = api_container(kustomization_resources(KUBE_DIR / "base"))
+    (item,) = [item for item in container["env"] if item["name"] == "APPROVAL_TOKEN"]
+
+    # Never a literal value in the manifests, and no Secret means disabled.
+    assert "value" not in item
+    reference = item["valueFrom"]["secretKeyRef"]
+    assert reference == {"name": "ml-sentinel-approval", "key": "token", "optional": True}

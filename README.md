@@ -238,7 +238,7 @@ The test suite includes a local MLflow acceptance path that trains and registers
 `deploy/kubernetes` holds Kustomize manifests for running the API on a cluster:
 
 - `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
-- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
+- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus, Alertmanager, and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
 
 The API runs as one replica with the `Recreate` strategy: observations are a SQLite file on a `ReadWriteOnce` volume, and each process runs its own monitoring schedule. It runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Prometheus scrape annotations point at `/metrics`.
 
@@ -260,15 +260,16 @@ kubectl -n ml-sentinel port-forward svc/ml-sentinel-api 8000:8000
 # Dashboard and alerts:
 kubectl -n ml-sentinel port-forward svc/grafana 3000:3000
 kubectl -n ml-sentinel port-forward svc/prometheus 9090:9090
+kubectl -n ml-sentinel port-forward svc/alertmanager 9093:9093
 ```
 
-In the cluster, Prometheus scrapes the `ml-sentinel-api` Service and evaluates the same [alert rules](#local-monitoring-dashboard) as Docker Compose; Grafana provisions the **ML Sentinel Reliability** dashboard. Grafana starts with its default `admin`/`admin` login and asks for a new password; both Services are reachable only through port-forwarding. Prometheus keeps 2 days of history in the pod, which is lost when the pod is replaced. Both run as non-root with read-only root filesystems. Grafana uses the plugins bundled in its pinned image (`GF_PLUGINS_PREINSTALL_DISABLED`): on a read-only filesystem, its startup plugin updates fail and leave the Prometheus datasource unregistered. Kustomize cannot read files outside its folder, so `deploy/kubernetes/local/monitoring/files` holds copies of the rules, dashboard, and Grafana provisioning from `monitoring/`; a test fails if they differ, so copy changes across.
+In the cluster, Prometheus scrapes the `ml-sentinel-api` Service and evaluates the same [alert rules](#local-monitoring-dashboard) as Docker Compose; Grafana provisions the **ML Sentinel Reliability** dashboard. Grafana starts with its default `admin`/`admin` login and asks for a new password; both Services are reachable only through port-forwarding. Prometheus keeps 2 days of history in the pod, which is lost when the pod is replaced. Both run as non-root with read-only root filesystems. Grafana uses the plugins bundled in its pinned image (`GF_PLUGINS_PREINSTALL_DISABLED`): on a read-only filesystem, its startup plugin updates fail and leave the Prometheus datasource unregistered. Kustomize cannot read files outside its folder, so `deploy/kubernetes/local/monitoring/files` holds copies of the rules, Alertmanager config, dashboard, and Grafana provisioning from `monitoring/`; a test fails if they differ, so copy changes across.
 
 Keep the local port at 5000 when forwarding MLflow: the server accepts only the hosts in its `--allowed-hosts` list and answers `403 Invalid Host header` to others, such as `localhost:15000`.
 
 These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-adapter` component and `ALLOWED_REAL_ACTIONS=BLOCK_DEPLOYMENT,ROLLBACK`. The API served predictions and evaluated monitoring in the pod; the service account could get and patch only its own Deployment and list ReplicaSets. A rollback waited for approval, then moved the Deployment from revision 2 to revision 1, restarting the pod with the audit log and cooldown intact. A block, after approval, paused the Deployment and held back a later template change until `kubectl rollout resume`.
 
-Plan for about 6 GB of free disk for the kind node and the API, MLflow, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits.
+Plan for about 6 GB of free disk for the kind node and the API, MLflow, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits; Alertmanager used about 20 MiB of its 128 Mi.
 
 The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base`, pin the image to a published commit with `kustomize edit set image ghcr.io/muskansohaney/ml-sentinel:sha-<commit>` in your overlay rather than relying on `latest`, and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
@@ -369,7 +370,15 @@ kubectl -n ml-sentinel patch configmap ml-sentinel-config \
 kubectl -n ml-sentinel rollout restart deployment/ml-sentinel-api
 ```
 
-Approve requests from inside the pod, where `logs/` is the API's volume:
+Approve requests through the API after creating the `ml-sentinel-approval` Secret, which the Deployment reads as `APPROVAL_TOKEN` (without it, the endpoints stay disabled):
+
+```bash
+kubectl -n ml-sentinel create secret generic ml-sentinel-approval \
+  --from-literal=token="$(openssl rand -hex 24)"
+kubectl -n ml-sentinel rollout restart deployment/ml-sentinel-api
+```
+
+Or from inside the pod, where `logs/` is the API's volume:
 
 ```bash
 kubectl -n ml-sentinel exec deploy/ml-sentinel-api -- \
@@ -388,6 +397,19 @@ python -m ml_sentinel.control.approvals approve <id> --by <name>
 python -m ml_sentinel.control.approvals reject <id> --by <name>
 ```
 
+Or decide through the API. The `/approvals` endpoints are disabled unless `APPROVAL_TOKEN` is set to a secret of at least 16 characters, and every request must send it as a bearer token:
+
+```bash
+export APPROVAL_TOKEN="$(openssl rand -hex 24)"   # set before starting the API
+curl -H "Authorization: Bearer $APPROVAL_TOKEN" http://localhost:8000/approvals
+curl -X POST -H "Authorization: Bearer $APPROVAL_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"by": "<name>"}' http://localhost:8000/approvals/<id>/approve
+```
+
+`/approvals/<id>/reject` works the same way. Without the token configured the endpoints answer `403`, and with a missing or wrong token `401`; deciding an unknown request answers `404` and one that is no longer pending `409`. The token proves only that the caller holds it: `by` is recorded as sent, so give the token only to people allowed to approve real actions. The API and the command line share the same requests file, and the API logs each decision.
+
+The API exports `ml_sentinel_pending_approvals` per action, and the `MLActionAwaitingApproval` alert fires after a request has waited a minute, so the people who approve hear about it through [Alertmanager](#alert-notifications).
+
 Approving runs nothing by itself: the action runs at the next decision that asks for it, uses the approval once, and records its `approval_id` in the audit event. Repeated decisions reuse the open request instead of creating new ones. Requests expire 24 hours after they are made, approved or not, so a stale approval cannot run later. A rejection holds until the request expires; after that, a new request can be made. An approval for one action never runs another.
 
 ## Local Monitoring Dashboard
@@ -398,14 +420,14 @@ In one terminal, run the API locally on port 8000:
 PYTHONPATH=src uvicorn ml_sentinel.serving.app:app --host 0.0.0.0 --port 8000
 ```
 
-In a second terminal, start the provisioned Prometheus and Grafana services and request a monitoring update:
+In a second terminal, start the provisioned Prometheus, Alertmanager, and Grafana services and request a monitoring update:
 
 ```bash
-docker compose up -d prometheus grafana
+docker compose up -d prometheus alertmanager grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Compose pins Prometheus 3.15.0 and Grafana 13.2.2, the same versions the Kubernetes manifests use. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, the shadow canary's accuracy comparison and decision, the canary traffic split's status (off, serving the candidate, or paused because the candidate is blocked) and configured share, predictions served per model version, and canary fallbacks. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Compose pins Prometheus 3.15.0, Alertmanager 0.35.1, and Grafana 13.2.2, the same versions the Kubernetes manifests use. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, the shadow canary's accuracy comparison and decision, the canary traffic split's status (off, serving the candidate, or paused because the candidate is blocked) and configured share, predictions served per model version, and canary fallbacks. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts never trigger model actions; Prometheus sends them to [Alertmanager](#alert-notifications), which shows them without notifying anyone until you add a channel.
 
 | Alert | Fires when | For | Evaluated within |
 |---|---|---|---|
@@ -417,6 +439,11 @@ Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability
 | `MLModelStale` | The served model is older than 30 days | 5m | 600 s |
 | `MLShadowCandidateBlocked` | The shadow canary would block the candidate | 5m | 600 s |
 | `MLCanaryFallback` | A request routed to the candidate failed and production served it, within the last 5 minutes | 1m | 600 s |
+| `MLActionAwaitingApproval` | A real action is waiting for a person to [approve or reject](#approving-a-real-action) it | 1m | 600 s |
+
+### Alert Notifications
+
+Prometheus sends firing and resolved alerts to Alertmanager (`http://localhost:9093` with Compose, `svc/alertmanager` in the cluster), which groups them by alert and action. `monitoring/alertmanager/alertmanager.yml` routes everything to a receiver with no channels, so alerts appear in the Alertmanager UI and nothing leaves the machine. To notify a channel, add a Slack or webhook receiver as the comments in that file show, keep its URL in a file outside version control (`api_url_file` or `url_file`), and point the route at it. In the cluster, edit the copy in `deploy/kubernetes/local/monitoring/files` too, and mount the URL from a Secret under `/etc/alertmanager/secrets`.
 
 Each prediction stores its local request latency. `/monitoring/drift` reports average and P95 latency and uses P95 as the serving-latency signal; the existing 500 ms policy threshold may recommend rollback locally, though the control executor remains dry-run unless `ALLOWED_REAL_ACTIONS` includes `ROLLBACK`.
 

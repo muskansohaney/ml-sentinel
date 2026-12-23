@@ -93,3 +93,15 @@ groups:
         annotations:
           summary: ML Sentinel canary candidate is failing on live requests
           description: Requests routed to the candidate model by the canary traffic split failed and were served by production instead.
+
+      - alert: MLActionAwaitingApproval
+        # The timestamp has no action label, so match on the scrape target.
+        expr: |
+          ml_sentinel_pending_approvals > 0
+          and on(job, instance) time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel {{ $labels.action }} is waiting for approval
+          description: A real {{ $labels.action }} action is suppressed until a person approves or rejects its request with POST /approvals/<id>/approve or /reject, or the approvals command line. Requests expire after 24 hours.
