@@ -218,3 +218,70 @@ def test_images_match_ci_publishing_and_local_builds():
     assert local["images"] == [
         {"name": repository, "newName": "ml-sentinel", "newTag": "local"}
     ]
+
+
+MONITORING_DIR = KUBE_DIR / "local" / "monitoring"
+
+
+def test_cluster_monitoring_uses_the_project_alerts_and_dashboard():
+    copies = {
+        "ml-sentinel-alerts.yml": "monitoring/prometheus/rules/ml-sentinel-alerts.yml",
+        "ml-sentinel-reliability.json": (
+            "monitoring/grafana/dashboards/ml-sentinel-reliability.json"
+        ),
+        "grafana-datasource.yml": (
+            "monitoring/grafana/provisioning/datasources/prometheus.yml"
+        ),
+        "grafana-dashboards.yml": (
+            "monitoring/grafana/provisioning/dashboards/dashboards.yml"
+        ),
+    }
+    for copy, source in copies.items():
+        assert (MONITORING_DIR / "files" / copy).read_bytes() == (
+            ROOT / source
+        ).read_bytes(), f"copy {source} to {MONITORING_DIR / 'files' / copy}"
+
+    # Same scrape settings as Docker Compose, pointed at the API Service.
+    compose_config = yaml.safe_load(
+        (ROOT / "monitoring" / "prometheus" / "prometheus.yml").read_text()
+    )
+    cluster_config = yaml.safe_load(
+        (MONITORING_DIR / "files" / "prometheus.yml").read_text()
+    )
+    (compose_job,) = compose_config["scrape_configs"]
+    (cluster_job,) = cluster_config["scrape_configs"]
+    service = find(kustomization_resources(KUBE_DIR / "base"), "Service", "ml-sentinel-api")
+    port = service["spec"]["ports"][0]["port"]
+    assert cluster_job["static_configs"] == [{"targets": [f"ml-sentinel-api:{port}"]}]
+    for config, job in ((compose_config, compose_job), (cluster_config, cluster_job)):
+        job.pop("static_configs")
+    assert cluster_config == compose_config
+
+
+def test_cluster_monitoring_matches_compose_versions_and_wiring():
+    documents = kustomization_resources(MONITORING_DIR)
+    compose = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]
+    datasource = yaml.safe_load(
+        (MONITORING_DIR / "files" / "grafana-datasource.yml").read_text()
+    )
+    prometheus_service = find(documents, "Service", "prometheus")
+
+    for name in ("prometheus", "grafana"):
+        deployment = find(documents, "Deployment", name)
+        pod = deployment["spec"]["template"]["spec"]
+        (container,) = pod["containers"]
+        assert container["image"] == compose[name]["image"]
+        assert not container["image"].endswith(":latest")
+        assert pod["automountServiceAccountToken"] is False
+        assert container["securityContext"]["readOnlyRootFilesystem"] is True
+
+    # On a read-only filesystem, Grafana's startup plugin updates fail and
+    # unregister the bundled Prometheus datasource (seen on kind).
+    grafana = find(documents, "Deployment", "grafana")
+    (container,) = grafana["spec"]["template"]["spec"]["containers"]
+    env = {item["name"]: item["value"] for item in container["env"]}
+    assert env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
+
+    (source,) = datasource["datasources"]
+    port = prometheus_service["spec"]["ports"][0]["port"]
+    assert source["url"] == f"http://prometheus:{port}"

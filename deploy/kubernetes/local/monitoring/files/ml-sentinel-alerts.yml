@@ -1,0 +1,95 @@
+groups:
+  - name: ml-sentinel-reliability
+    rules:
+      - alert: MLDataDriftDetected
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_drift_detected == 1
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel detected production data drift
+          description: The latest evaluated production sample exceeded the configured drift threshold.
+
+      - alert: MLPredictionDriftDetected
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_prediction_drift_detected == 1
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel detected prediction drift
+          description: The live prediction distribution differs from the reference model predictions.
+
+      - alert: MLHighPredictionLatency
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_monitoring_p95_latency_ms > 500
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel P95 prediction latency is high
+          description: P95 prediction latency exceeded the 500 ms policy threshold.
+
+      - alert: MLModelHealthDegraded
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_model_health_score < 0.6
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 300
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel model health score is degraded
+          description: The combined local model health score has remained below 0.6.
+
+      - alert: MLModelQualityBelowThreshold
+        expr: |
+          ml_sentinel_monitoring_evaluated == 1
+          and ml_sentinel_monitoring_quality_observation_count > 0
+          and ml_sentinel_model_quality < 0.6
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel observed low model quality
+          description: Quality from labeled predictions for the current model version has remained below 0.6.
+
+      - alert: MLModelStale
+        expr: |
+          ml_sentinel_model_age_days > 30
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel production model is stale
+          description: The served model version was registered more than 30 days ago, exceeding the policy's maximum model age.
+
+      - alert: MLShadowCandidateBlocked
+        expr: |
+          ml_sentinel_shadow_canary_blocked == 1
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel shadow canary would block the candidate model
+          description: On the same labeled live requests, the candidate model's accuracy trails production by more than the shadow canary threshold.
+      - alert: MLCanaryFallback
+        expr: |
+          increase(ml_sentinel_canary_fallback_total[5m]) > 0
+          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: ML Sentinel canary candidate is failing on live requests
+          description: Requests routed to the candidate model by the canary traffic split failed and were served by production instead.

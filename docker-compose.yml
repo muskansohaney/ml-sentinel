@@ -1,6 +1,6 @@
 services:
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.15.0
     container_name: ml-sentinel-prometheus
     ports:
       - "9090:9090"
@@ -11,7 +11,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.2.2
     container_name: ml-sentinel-grafana
     ports:
       - "3000:3000"

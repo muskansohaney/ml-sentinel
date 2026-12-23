@@ -1,0 +1,28 @@
+# Prometheus and Grafana for the local cluster, provisioned like the Docker
+# Compose setup. Kustomize cannot read files outside this folder, so files/
+# holds copies of the alert rules, dashboard, and Grafana provisioning from
+# monitoring/; tests/test_kubernetes_manifests.py keeps them identical.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - prometheus.yaml
+  - grafana.yaml
+generatorOptions:
+  labels:
+    app.kubernetes.io/part-of: ml-sentinel
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - files/prometheus.yml
+  - name: prometheus-rules
+    files:
+      - files/ml-sentinel-alerts.yml
+  - name: grafana-datasources
+    files:
+      - prometheus.yml=files/grafana-datasource.yml
+  - name: grafana-dashboard-providers
+    files:
+      - dashboards.yml=files/grafana-dashboards.yml
+  - name: grafana-dashboards
+    files:
+      - files/ml-sentinel-reliability.json

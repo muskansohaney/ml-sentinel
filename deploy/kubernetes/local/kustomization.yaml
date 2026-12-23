@@ -1,11 +1,13 @@
 # Local cluster (for example kind): the API plus an in-cluster MLflow
-# server that stores the registry and serves model artifacts.
+# server that stores the registry and serves model artifacts, and Prometheus
+# and Grafana with the project alerts and dashboard.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: ml-sentinel
 resources:
   - ../base
   - mlflow.yaml
+  - monitoring
 # Use the image built locally and loaded with `kind load docker-image`.
 images:
   - name: ghcr.io/muskansohaney/ml-sentinel

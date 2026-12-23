@@ -238,7 +238,7 @@ The test suite includes a local MLflow acceptance path that trains and registers
 `deploy/kubernetes` holds Kustomize manifests for running the API on a cluster:
 
 - `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
-- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
+- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
 
 The API runs as one replica with the `Recreate` strategy: observations are a SQLite file on a `ReadWriteOnce` volume, and each process runs its own monitoring schedule. It runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Prometheus scrape annotations point at `/metrics`.
 
@@ -257,13 +257,18 @@ kubectl -n ml-sentinel port-forward svc/mlflow 5000:5000
 MLFLOW_TRACKING_URI=http://localhost:5000 python -m ml_sentinel.models.train \
   --data data/reference/reference.csv --output models/cluster-model.joblib
 kubectl -n ml-sentinel port-forward svc/ml-sentinel-api 8000:8000
+# Dashboard and alerts:
+kubectl -n ml-sentinel port-forward svc/grafana 3000:3000
+kubectl -n ml-sentinel port-forward svc/prometheus 9090:9090
 ```
+
+In the cluster, Prometheus scrapes the `ml-sentinel-api` Service and evaluates the same [alert rules](#local-monitoring-dashboard) as Docker Compose; Grafana provisions the **ML Sentinel Reliability** dashboard. Grafana starts with its default `admin`/`admin` login and asks for a new password; both Services are reachable only through port-forwarding. Prometheus keeps 2 days of history in the pod, which is lost when the pod is replaced. Both run as non-root with read-only root filesystems. Grafana uses the plugins bundled in its pinned image (`GF_PLUGINS_PREINSTALL_DISABLED`): on a read-only filesystem, its startup plugin updates fail and leave the Prometheus datasource unregistered. Kustomize cannot read files outside its folder, so `deploy/kubernetes/local/monitoring/files` holds copies of the rules, dashboard, and Grafana provisioning from `monitoring/`; a test fails if they differ, so copy changes across.
 
 Keep the local port at 5000 when forwarding MLflow: the server accepts only the hosts in its `--allowed-hosts` list and answers `403 Invalid Host header` to others, such as `localhost:15000`.
 
 These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-adapter` component and `ALLOWED_REAL_ACTIONS=BLOCK_DEPLOYMENT,ROLLBACK`. The API served predictions and evaluated monitoring in the pod; the service account could get and patch only its own Deployment and list ReplicaSets. A rollback waited for approval, then moved the Deployment from revision 2 to revision 1, restarting the pod with the audit log and cooldown intact. A block, after approval, paused the Deployment and held back a later template change until `kubectl rollout resume`.
 
-Plan for about 5 GB of free disk for the kind node, the API image, and the MLflow image. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit.
+Plan for about 6 GB of free disk for the kind node and the API, MLflow, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits.
 
 The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base`, pin the image to a published commit with `kustomize edit set image ghcr.io/muskansohaney/ml-sentinel:sha-<commit>` in your overlay rather than relying on `latest`, and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
@@ -400,7 +405,7 @@ docker compose up -d prometheus grafana
 curl http://localhost:8000/monitoring/drift
 ```
 
-Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, the shadow canary's accuracy comparison and decision, the canary traffic split's status (off, serving the candidate, or paused because the candidate is blocked) and configured share, predictions served per model version, and canary fallbacks. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
+Open Grafana at `http://localhost:3000` and select the **ML Sentinel Reliability** dashboard. Compose pins Prometheus 3.15.0 and Grafana 13.2.2, the same versions the Kubernetes manifests use. Prometheus scrapes the local API at `http://host.docker.internal:8000/metrics`; dashboard monitoring values update after each scheduled evaluation and whenever `/monitoring/drift` is requested. The dashboard includes per-feature drift scores/status and prediction-distribution drift scores/status, the served model's age, the shadow canary's accuracy comparison and decision, the canary traffic split's status (off, serving the candidate, or paused because the candidate is blocked) and configured share, predictions served per model version, and canary fallbacks. Prometheus evaluates the local alerts below. Each alert requires a monitoring evaluation within the listed number of seconds, so alerts clear if monitoring stops. Alerts are visible in Prometheus and do not trigger model actions or external notifications.
 
 | Alert | Fires when | For | Evaluated within |
 |---|---|---|---|
