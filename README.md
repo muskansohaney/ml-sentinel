@@ -165,7 +165,7 @@ Technologies in use:
 - MLflow
 - FastAPI
 - Evidently
-- SQLite for local prediction observations
+- SQLite for local prediction observations, or optional Postgres (psycopg) shared by API processes
 - DVC for local data versioning
 - Prometheus
 - Grafana
@@ -311,13 +311,29 @@ By default the API pod gets no service account token. The opt-in `deploy/kuberne
 
 ## Drift Monitoring API
 
-`GET /monitoring/drift` compares the latest 1,000 locally stored prediction observations with the configured reference data after at least 30 observations have been collected. Successful predictions are recorded in the ignored `logs/monitoring.sqlite3` database; labeled predictions from the current model version provide model-quality metrics. Each read or write opens its own SQLite connection and closes it when done. When evaluation is available, the response includes aggregate and per-feature drift, quality, average and P95 latency, the model health score, model age, a policy action, and a stable reason code. The Prometheus `/metrics` endpoint exports observation counts, drift share, evaluation status, latency, health, and model age.
+`GET /monitoring/drift` compares the latest 1,000 locally stored prediction observations with the configured reference data after at least 30 observations have been collected. Successful predictions are recorded in the ignored `logs/monitoring.sqlite3` database, or in Postgres when `DATABASE_URL` is set (see [Shared State in Postgres](#shared-state-in-postgres)); labeled predictions from the current model version provide model-quality metrics. Each SQLite read or write opens its own connection and closes it when done. When evaluation is available, the response includes aggregate and per-feature drift, quality, average and P95 latency, the model health score, model age, a policy action, and a stable reason code. The Prometheus `/metrics` endpoint exports observation counts, drift share, evaluation status, latency, health, and model age.
 
 The API also runs the same evaluation in the background every `MONITORING_INTERVAL_SECONDS` (60 by default), so metrics, alerts, and the audit log stay current without requests; set it to `0` to disable the schedule. A failed scheduled evaluation is logged and retried at the next interval, and scheduled and requested evaluations never run at the same time. Each API process runs its own schedule.
 
 To limit audit log growth, a scheduled evaluation is recorded only when its action, reason code, or model version differs from the last scheduled decision recorded, or when `MONITORING_AUDIT_HEARTBEAT_SECONDS` (3600 by default) has passed since then. A steady system therefore adds about 24 scheduled audit events per day instead of one per evaluation; set the heartbeat to `0` to record every scheduled evaluation. Metrics are still updated on every evaluation, and decisions requested through `/monitoring/drift` are always recorded. An action that ran or failed (`COMPLETED`, `BLOCKED`, or `FAILED`) is always recorded too, even when its decision is unchanged.
 
 By default, reporting does not execute promotion or rollback. Each evaluated report sends its policy decision through the controller with a dry-run executor, which appends an audit event with status `DRY_RUN` to `logs/decisions.jsonl`; reports with insufficient data record no decision. See [Real Actions from the API](#real-actions-from-the-api) to let the API pause or roll back its Kubernetes Deployment.
+
+### Shared State in Postgres
+
+Set `DATABASE_URL` to a `postgresql://` URL to store recent predictions in Postgres instead of the SQLite file, so several API processes or replicas evaluate the same traffic. It is empty by default, and any other scheme stops the API at startup. The table is created on first use; replicas starting together take a Postgres advisory lock so only one creates it. Each process keeps a pool of up to 4 connections per database: on a local Postgres, a write took about 10 ms when it opened its own connection and about 1 ms from the pool, with 8 processes writing at once. The newest 1,000 rows are kept, as with SQLite.
+
+This is the first step toward running more than one replica. The audit log, approvals, safeguard state, and kill switch are still files, and each process still runs its own monitoring schedule, so the Deployment stays at one replica for now.
+
+The Postgres tests run when `TEST_DATABASE_URL` is set and are skipped otherwise; each test uses its own schema and drops it afterwards. CI runs them against a throwaway Postgres 18.7 service and fails rather than skipping when it is missing. To run them locally:
+
+```bash
+docker run -d --rm --name ml-sentinel-test-postgres \
+  -e POSTGRES_USER=sentinel -e POSTGRES_PASSWORD=sentinel-test -e POSTGRES_DB=sentinel \
+  -p 127.0.0.1:55432:5432 --tmpfs /var/lib/postgresql postgres:18.7-alpine
+TEST_DATABASE_URL=postgresql://sentinel:sentinel-test@127.0.0.1:55432/sentinel pytest -q
+docker stop ml-sentinel-test-postgres
+```
 
 ## Shadow Canary
 

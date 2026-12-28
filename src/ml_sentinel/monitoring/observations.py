@@ -1,37 +1,52 @@
 from __future__ import annotations
 
-import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
 
 from ml_sentinel.data.schema import FEATURE_COLUMNS
 from ml_sentinel.monitoring.signals import QualitySnapshot
+from ml_sentinel.storage import (
+    Connection,
+    connect,
+    database_exists,
+    ensure_schema_once,
+)
 
 
 MAX_PRODUCTION_OBSERVATIONS = 1000
 MIN_PRODUCTION_OBSERVATIONS = 30
 
 
-@contextmanager
-def _connect(database_path: Path) -> Iterator[sqlite3.Connection]:
-    """Open a connection, commit or roll back, and always close it.
+def _connect(database: str | Path):
+    """Open the observation store: a SQLite path or a Postgres URL."""
 
-    ``sqlite3.Connection`` used as a context manager only ends the
-    transaction; it leaves the connection open.
-    """
-
-    connection = sqlite3.connect(database_path, timeout=10)
-    try:
-        with connection:
-            yield connection
-    finally:
-        connection.close()
+    return connect(database)
 
 
-def _ensure_schema(connection: sqlite3.Connection) -> None:
+def _create_schema(connection: Connection) -> None:
+    if connection.postgres:
+        feature_columns = ", ".join(
+            f'"{column}" DOUBLE PRECISION NOT NULL'
+            for column in FEATURE_COLUMNS
+        )
+        connection.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS prediction_observations (
+                id BIGSERIAL PRIMARY KEY,
+                {feature_columns},
+                prediction INTEGER NOT NULL,
+                actual_target INTEGER,
+                model_version TEXT NOT NULL,
+                latency_ms DOUBLE PRECISION,
+                shadow_prediction INTEGER,
+                shadow_model_version TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+            """
+        )
+        return
+
     feature_columns = ", ".join(
         f'"{column}" REAL NOT NULL' for column in FEATURE_COLUMNS
     )
@@ -67,6 +82,12 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             )
 
 
+def _ensure_schema(connection: Connection, database: str | Path) -> None:
+    ensure_schema_once(
+        connection, database, "prediction_observations", _create_schema
+    )
+
+
 def record_prediction(
     database_path: str | Path,
     features: dict[str, float],
@@ -83,9 +104,6 @@ def record_prediction(
     ]
     if missing_features:
         raise ValueError(f"Missing prediction features: {missing_features}")
-
-    database_path = Path(database_path)
-    database_path.parent.mkdir(parents=True, exist_ok=True)
 
     placeholders = ", ".join("?" for _ in range(len(FEATURE_COLUMNS) + 6))
     insert_columns = ", ".join(
@@ -112,7 +130,7 @@ def record_prediction(
     )
 
     with _connect(database_path) as connection:
-        _ensure_schema(connection)
+        _ensure_schema(connection, database_path)
         connection.execute(
             f"""
             INSERT INTO prediction_observations ({insert_columns})
@@ -120,14 +138,17 @@ def record_prediction(
             """,
             values,
         )
+        # Keep the newest rows: delete everything at or below the id just
+        # past the retained window. The id index makes this cheap, and it
+        # deletes nothing while the window is not yet full.
         connection.execute(
             """
             DELETE FROM prediction_observations
-            WHERE id NOT IN (
+            WHERE id <= (
                 SELECT id
                 FROM prediction_observations
                 ORDER BY id DESC
-                LIMIT ?
+                LIMIT 1 OFFSET ?
             )
             """,
             (MAX_PRODUCTION_OBSERVATIONS,),
@@ -144,13 +165,12 @@ def load_recent_predictions(
         raise ValueError("Observation limit must be at least one.")
 
     columns = [*FEATURE_COLUMNS, "prediction", "actual_target", "model_version"]
-    database_path = Path(database_path)
-    if not database_path.exists():
+    if not database_exists(database_path):
         return pd.DataFrame(columns=columns), QualitySnapshot()
 
     feature_names = ", ".join(f'"{column}"' for column in FEATURE_COLUMNS)
     with _connect(database_path) as connection:
-        _ensure_schema(connection)
+        _ensure_schema(connection, database_path)
         rows = connection.execute(
             f"""
             SELECT {feature_names}, prediction, actual_target, model_version
@@ -191,12 +211,11 @@ def load_recent_latency(
     if limit < 1:
         raise ValueError("Observation limit must be at least one.")
 
-    database_path = Path(database_path)
-    if not database_path.exists():
+    if not database_exists(database_path):
         return None, None
 
     with _connect(database_path) as connection:
-        _ensure_schema(connection)
+        _ensure_schema(connection, database_path)
         rows = connection.execute(
             """
             SELECT latency_ms
@@ -241,12 +260,11 @@ def load_shadow_comparison(
     if limit < 1:
         raise ValueError("Observation limit must be at least one.")
 
-    database_path = Path(database_path)
-    if not database_path.exists():
+    if not database_exists(database_path):
         return QualitySnapshot(), QualitySnapshot()
 
     with _connect(database_path) as connection:
-        _ensure_schema(connection)
+        _ensure_schema(connection, database_path)
         rows = connection.execute(
             """
             SELECT model_version, prediction, shadow_prediction, actual_target

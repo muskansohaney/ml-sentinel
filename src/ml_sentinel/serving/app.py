@@ -17,8 +17,9 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 
 from ml_sentinel.config.settings import (
+    DATABASE_URL,
     DECISION_LOG_PATH,
-    MONITORING_DB_PATH,
+    MONITORING_DB_PATH as MONITORING_DB_FILE,
     REFERENCE_DATA_PATH,
 )
 from ml_sentinel.data.schema import FEATURE_COLUMNS
@@ -129,6 +130,10 @@ CANARY_TRAFFIC_PERCENT_SETTING = _canary_traffic_percent()
 CANARY_TRAFFIC_PERCENT.set(CANARY_TRAFFIC_PERCENT_SETTING)
 
 logger = logging.getLogger(__name__)
+
+# Recent predictions: a local SQLite file by default, or Postgres when
+# DATABASE_URL is set, so every API replica reads and writes the same rows.
+MONITORING_DB_PATH = DATABASE_URL or MONITORING_DB_FILE
 
 MAX_CHAOS_PREDICTION_DELAY_MS = 10_000.0
 

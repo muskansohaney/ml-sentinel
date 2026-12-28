@@ -8,9 +8,9 @@ from ml_sentinel.monitoring.observations import (
 
 
 def test_load_recent_predictions_limits_rows_and_scopes_quality_by_version(
-    tmp_path,
+    store,
 ):
-    database_path = tmp_path / "monitoring.sqlite3"
+    database_path = store
 
     for index in range(5):
         record_prediction(
@@ -49,13 +49,13 @@ def test_load_recent_predictions_without_database_returns_empty_data(tmp_path):
 
 
 def test_record_prediction_bounds_local_observation_history(
-    tmp_path,
+    store,
     monkeypatch,
 ):
     import ml_sentinel.monitoring.observations as observations_module
 
     monkeypatch.setattr(observations_module, "MAX_PRODUCTION_OBSERVATIONS", 2)
-    database_path = tmp_path / "monitoring.sqlite3"
+    database_path = store
 
     for index in range(3):
         record_prediction(
@@ -90,8 +90,8 @@ def test_record_prediction_rejects_missing_features(tmp_path):
         )
 
 
-def test_load_recent_latency_returns_average_and_p95(tmp_path):
-    database_path = tmp_path / "monitoring.sqlite3"
+def test_load_recent_latency_returns_average_and_p95(store):
+    database_path = store
 
     for latency_ms in (100.0, 200.0, 300.0, 600.0):
         record_prediction(
@@ -114,10 +114,10 @@ def test_load_recent_latency_returns_average_and_p95(tmp_path):
     assert p95 == 600.0
 
 
-def test_shadow_comparison_uses_matching_labeled_requests(tmp_path):
+def test_shadow_comparison_uses_matching_labeled_requests(store):
     from ml_sentinel.monitoring.observations import load_shadow_comparison
 
-    database_path = tmp_path / "observations.sqlite3"
+    database_path = store
     features = {
         "temperature": 50.0,
         "pressure": 100.0,
@@ -204,7 +204,9 @@ def test_observation_store_closes_its_connections(tmp_path, monkeypatch):
         opened.append(connection)
         return connection
 
-    monkeypatch.setattr(observations.sqlite3, "connect", tracking_connect)
+    import ml_sentinel.storage as storage
+
+    monkeypatch.setattr(storage.sqlite3, "connect", tracking_connect)
     database_path = tmp_path / "observations.sqlite3"
     features = {column: 1.0 for column in observations.FEATURE_COLUMNS}
 
@@ -219,10 +221,10 @@ def test_observation_store_closes_its_connections(tmp_path, monkeypatch):
             connection.execute("SELECT 1")
 
 
-def test_shadow_comparison_includes_requests_the_candidate_served(tmp_path):
+def test_shadow_comparison_includes_requests_the_candidate_served(store):
     from ml_sentinel.monitoring.observations import load_shadow_comparison
 
-    database_path = tmp_path / "observations.sqlite3"
+    database_path = store
     features = {
         "temperature": 50.0,
         "pressure": 100.0,

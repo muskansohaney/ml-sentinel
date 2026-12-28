@@ -29,3 +29,27 @@ def test_paths_can_be_set_by_environment(monkeypatch, tmp_path):
     finally:
         monkeypatch.undo()
         importlib.reload(settings)
+
+
+def test_database_url_defaults_to_local_files(monkeypatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+
+    assert importlib.reload(settings).DATABASE_URL == ""
+
+
+def test_database_url_accepts_postgres_and_rejects_other_schemes(monkeypatch):
+    import pytest
+
+    try:
+        monkeypatch.setenv("DATABASE_URL", " postgresql://user:secret@db:5432/state ")
+        assert importlib.reload(settings).DATABASE_URL == (
+            "postgresql://user:secret@db:5432/state"
+        )
+
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///logs/state.db")
+        with pytest.raises(ValueError, match="postgresql://"):
+            importlib.reload(settings)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(settings)
+

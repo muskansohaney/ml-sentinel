@@ -27,3 +27,48 @@ def isolated_action_state(tmp_path, monkeypatch):
     monkeypatch.setattr(
         approvals_module, "DEFAULT_APPROVALS_PATH", tmp_path / "approvals.json"
     )
+
+
+@pytest.fixture
+def postgres_url():
+    """A Postgres URL whose tables live in a fresh schema for this test.
+
+    Set ``TEST_DATABASE_URL`` to run Postgres tests; they are skipped
+    without it, unless ``REQUIRE_POSTGRES_TESTS=1`` (as in CI) makes a
+    missing database a failure.
+    """
+
+    import os
+    import uuid
+    from urllib.parse import quote
+
+    base_url = os.getenv("TEST_DATABASE_URL", "")
+    if not base_url:
+        if os.getenv("REQUIRE_POSTGRES_TESTS") == "1":
+            pytest.fail("TEST_DATABASE_URL is required for Postgres tests.")
+        pytest.skip("Set TEST_DATABASE_URL to run Postgres tests.")
+
+    import psycopg
+
+    schema = f"test_{uuid.uuid4().hex[:12]}"
+    with psycopg.connect(base_url, autocommit=True) as connection:
+        connection.execute(f'CREATE SCHEMA "{schema}"')
+    separator = "&" if "?" in base_url else "?"
+    url = f"{base_url}{separator}options={quote(f'-csearch_path={schema}')}"
+    try:
+        yield url
+    finally:
+        from ml_sentinel.storage import close_pools
+
+        close_pools()
+        with psycopg.connect(base_url, autocommit=True) as connection:
+            connection.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def store(request, tmp_path):
+    """A state database location: a SQLite file, then a Postgres schema."""
+
+    if request.param == "sqlite":
+        return tmp_path / "state.sqlite3"
+    return request.getfixturevalue("postgres_url")

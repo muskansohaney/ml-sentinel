@@ -197,6 +197,7 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     client,
     tmp_path,
     monkeypatch,
+    store,
 ):
     import ml_sentinel.serving.app as app_module
 
@@ -215,11 +216,8 @@ def test_monitoring_drift_uses_recent_prediction_requests(
     ).to_csv(reference_path, index=False)
     monkeypatch.setattr(app_module, "REFERENCE_DATA_PATH", reference_path)
     monkeypatch.setattr(app_module, "MODEL", ConstantModel())
-    monkeypatch.setattr(
-        app_module,
-        "MONITORING_DB_PATH",
-        tmp_path / "observations.sqlite3",
-    )
+    # Runs on a SQLite file and on Postgres, as replicas would use it.
+    monkeypatch.setattr(app_module, "MONITORING_DB_PATH", store)
 
     for index in range(30):
         prediction_response = client.post(
