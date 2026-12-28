@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import mlflow
 import numpy as np
 import pandas as pd
@@ -1379,12 +1377,12 @@ def test_canary_demo_traffic_blocks_bad_candidate_and_pauses_split(
     import ml_sentinel.serving.app as app_module
     from ml_sentinel.chaos.canary_demo import canary_report, send_traffic
     from ml_sentinel.chaos.runner import build_bad_candidate
-    from ml_sentinel.data.loader import load_dataset
-    from ml_sentinel.models.train import split_dataset
+    from ml_sentinel.data.generator import DataScenario, generate_data
     from ml_sentinel.models.training import train_model
 
-    reference = Path(__file__).resolve().parents[1] / "data/reference/reference.csv"
-    train_data, _ = split_dataset(load_dataset(reference))
+    train_data = generate_data(
+        n_samples=2000, scenario=DataScenario.NORMAL, seed=7
+    )
     monkeypatch.setattr(app_module, "MODEL", train_model(train_data))
     use_candidate, _ = shadow_service
     use_candidate(build_bad_candidate(train_data), "99")

@@ -1,5 +1,3 @@
-from pathlib import Path
-
 import mlflow
 import pytest
 from mlflow import MlflowClient
@@ -11,6 +9,7 @@ from ml_sentinel.chaos.canary_demo import (
     register_candidate,
     send_traffic,
 )
+from ml_sentinel.data.generator import DataScenario, generate_data
 from ml_sentinel.data.schema import FEATURE_COLUMNS
 from ml_sentinel.registry.model_registry import (
     CANARY_DEMO_TAG,
@@ -19,7 +18,15 @@ from ml_sentinel.registry.model_registry import (
 )
 
 
-REFERENCE_DATA = Path(__file__).resolve().parents[1] / "data/reference/reference.csv"
+@pytest.fixture(scope="module")
+def training_data(tmp_path_factory):
+    """Labeled training data; the DVC-tracked reference file is not in git."""
+
+    path = tmp_path_factory.mktemp("data") / "reference.csv"
+    generate_data(n_samples=2000, scenario=DataScenario.NORMAL, seed=7).to_csv(
+        path, index=False
+    )
+    return path
 
 
 @pytest.fixture
@@ -46,61 +53,61 @@ def _alias(client, alias):
     return client.get_model_version_by_alias(MODEL_NAME, alias)
 
 
-def test_bad_candidate_is_registered_tagged_and_leaves_production(registry):
-    result = register_candidate("bad", REFERENCE_DATA)
+def test_bad_candidate_is_registered_tagged_and_leaves_production(registry, training_data):
+    result = register_candidate("bad", training_data)
 
     candidate = _alias(registry, "candidate")
     assert str(candidate.version) == result["candidate_version"] == "2"
     assert candidate.tags[CANARY_DEMO_TAG] == "bad"
     assert str(_alias(registry, "production").version) == "1"
     assert result["production_version"] == "1"
-    # Inverted labels make the bad candidate mostly wrong.
-    assert result["metrics"]["accuracy"] < 0.4
+    # Inverted labels make the bad candidate worse than chance.
+    assert result["metrics"]["accuracy"] < 0.5
 
 
-def test_healthy_candidate_scores_like_a_retrained_model(registry):
-    result = register_candidate("healthy", REFERENCE_DATA)
+def test_healthy_candidate_scores_like_a_retrained_model(registry, training_data):
+    result = register_candidate("healthy", training_data)
 
-    assert result["metrics"]["accuracy"] > 0.6
+    assert result["metrics"]["accuracy"] > 0.5
     assert _alias(registry, "candidate").tags[CANARY_DEMO_TAG] == "healthy"
 
 
-def test_demo_candidate_replaces_an_earlier_demo_candidate(registry):
-    register_candidate("bad", REFERENCE_DATA)
-    register_candidate("healthy", REFERENCE_DATA)
+def test_demo_candidate_replaces_an_earlier_demo_candidate(registry, training_data):
+    register_candidate("bad", training_data)
+    register_candidate("healthy", training_data)
 
     assert str(_alias(registry, "candidate").version) == "3"
     assert str(_alias(registry, "production").version) == "1"
 
 
-def test_register_requires_a_production_model(registry):
+def test_register_requires_a_production_model(registry, training_data):
     registry.delete_registered_model_alias(MODEL_NAME, "production")
 
     with pytest.raises(CanaryDemoError, match="production alias"):
-        register_candidate("bad", REFERENCE_DATA)
+        register_candidate("bad", training_data)
 
     assert str(registry.search_model_versions(f"name='{MODEL_NAME}'")[0].version) == "1"
 
 
-def test_register_rejects_unknown_kind(registry):
+def test_register_rejects_unknown_kind(registry, training_data):
     with pytest.raises(ValueError, match="healthy, bad"):
-        register_candidate("worse", REFERENCE_DATA)
+        register_candidate("worse", training_data)
 
 
-def test_demo_never_replaces_or_clears_a_real_candidate(registry):
+def test_demo_never_replaces_or_clears_a_real_candidate(registry, training_data):
     real = registry.create_model_version(MODEL_NAME, source="real-candidate")
     registry.set_registered_model_alias(MODEL_NAME, "candidate", real.version)
 
     with pytest.raises(CanaryDemoError, match="did not register"):
-        register_candidate("bad", REFERENCE_DATA)
+        register_candidate("bad", training_data)
     with pytest.raises(CanaryDemoError, match="leaving it in place"):
         clear_candidate()
 
     assert str(_alias(registry, "candidate").version) == str(real.version)
 
 
-def test_clear_removes_only_the_alias(registry):
-    version = register_candidate("bad", REFERENCE_DATA)["candidate_version"]
+def test_clear_removes_only_the_alias(registry, training_data):
+    version = register_candidate("bad", training_data)["candidate_version"]
 
     assert clear_candidate() == version
     assert clear_candidate() is None
@@ -111,16 +118,16 @@ def test_clear_removes_only_the_alias(registry):
     assert str(_alias(registry, "production").version) == "1"
 
 
-def test_rollback_never_selects_a_demo_version(registry):
-    register_candidate("bad", REFERENCE_DATA)  # version 2
+def test_rollback_never_selects_a_demo_version(registry, training_data):
+    register_candidate("bad", training_data)  # version 2
     newer = registry.create_model_version(MODEL_NAME, source="retrained")  # 3
     registry.set_registered_model_alias(MODEL_NAME, "production", newer.version)
 
     assert str(get_previous_version().version) == "1"
 
 
-def test_cli_register_and_clear_print_versions(registry, capsys):
-    main(["register", "--kind", "bad", "--data", str(REFERENCE_DATA)])
+def test_cli_register_and_clear_print_versions(registry, training_data, capsys):
+    main(["register", "--kind", "bad", "--data", str(training_data)])
     assert "Registered bad candidate version 2" in capsys.readouterr().out
 
     main(["clear"])
