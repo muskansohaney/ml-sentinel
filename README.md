@@ -321,9 +321,31 @@ By default, reporting does not execute promotion or rollback. Each evaluated rep
 
 ### Shared State in Postgres
 
-Set `DATABASE_URL` to a `postgresql://` URL to store recent predictions in Postgres instead of the SQLite file, so several API processes or replicas evaluate the same traffic. It is empty by default, and any other scheme stops the API at startup. The table is created on first use; replicas starting together take a Postgres advisory lock so only one creates it. Each process keeps a pool of up to 4 connections per database: on a local Postgres, a write took about 10 ms when it opened its own connection and about 1 ms from the pool, with 8 processes writing at once. The newest 1,000 rows are kept, as with SQLite.
+Set `DATABASE_URL` to a `postgresql://` URL to keep the API's state in Postgres instead of files under `logs/`, so several API processes or replicas share it. It is empty by default, and any other scheme stops the API at startup. With it set:
 
-This is the first step toward running more than one replica. The audit log, approvals, safeguard state, and kill switch are still files, and each process still runs its own monitoring schedule, so the Deployment stays at one replica for now.
+| State | Without `DATABASE_URL` | With `DATABASE_URL` |
+|---|---|---|
+| Recent predictions | `logs/monitoring.sqlite3` | `prediction_observations` table |
+| Audit log | `logs/decisions.jsonl` | `decision_events` table |
+| Approval requests | `logs/approvals.json` | `approvals` row of `state_documents` |
+| Safeguard history (cooldowns, daily cap) | `logs/action_state.json` | `action_state` row of `state_documents` |
+| Kill switch | `logs/actions.disabled` | The file, or the shared `kill_switch` row |
+
+Tables are created on first use; replicas starting together take a Postgres advisory lock so only one creates each. Approval requests and safeguard history are the same JSON documents as the files, changed under a Postgres advisory lock instead of a file lock, so their rules are unchanged. A real action's checks, its approval, and its record in the history happen while every replica waits, so an approved action runs once however many replicas reach it: in a test, six processes racing for one approval ran it once, and the other five were held by the cooldown. Each process keeps a pool of up to 4 connections per database: on a local Postgres, a write took about 10 ms when it opened its own connection and about 1 ms from the pool, with 8 processes writing at once. The newest 1,000 rows are kept, as with SQLite.
+
+The commands for approvals, the kill switch, and the audit log use `DATABASE_URL` when it is set, so they work from any replica:
+
+```bash
+python -m ml_sentinel.control.approvals list
+python -m ml_sentinel.control.guardrails kill-switch on --by <name>
+python -m ml_sentinel.control.guardrails kill-switch off --by <name>
+python -m ml_sentinel.control.guardrails kill-switch status
+python -m ml_sentinel.monitoring.audit --limit 20
+```
+
+The shared kill switch records who turned it on or off and when; a replica's own `logs/actions.disabled` file still stops that replica. Without `DATABASE_URL`, the kill switch command explains to use the file instead, and the audit command reads `DECISION_LOG_PATH` (`logs/decisions.jsonl` by default).
+
+Each process still runs its own monitoring schedule, and still remembers on its own whether the canary is blocked, so the Deployment stays at one replica for now.
 
 The Postgres tests run when `TEST_DATABASE_URL` is set and are skipped otherwise; each test uses its own schema and drops it afterwards. CI runs them against a throwaway Postgres 18.7 service and fails rather than skipping when it is missing. To run them locally:
 
@@ -395,13 +417,13 @@ Actions run through a dry-run executor by default: they are recorded but do not 
 
 `ReliabilityController` refuses a real (non-dry-run) `ActionExecutor` unless it is wrapped in `GuardedExecutor` from `ml_sentinel.control.guardrails`. Before a real `RETRAIN` or `ROLLBACK`, and before a real `BLOCK_DEPLOYMENT` when the executor has a [deployment platform](#kubernetes-adapter), the guard checks, in order:
 
-1. **Kill switch:** if `logs/actions.disabled` exists, no real action runs. It is checked on every decision, so creating the file stops actions without a restart.
+1. **Kill switch:** if `logs/actions.disabled` exists, or the [shared kill switch](#shared-state-in-postgres) is on, no real action runs. It is checked on every decision, so either stops actions without a restart.
 2. **Allowlist:** the action must be listed in `GuardPolicy.allowed_actions`, which is empty by default.
 3. **Cooldown:** a retrain runs at most once per 24 hours, and a rollback or a cluster block at most once per hour.
 4. **Daily cap:** at most 3 real actions run in any 24 hours.
 5. **Approval:** a person must approve the request (on by default; `GuardPolicy.require_approval`).
 
-A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json` and survives restarts. Dry-run results, `KEEP`, and a local-only `BLOCK_DEPLOYMENT` (no deployment platform) pass through unchanged. The API uses a dry-run executor unless `ALLOWED_REAL_ACTIONS` is set, so by default the safeguards do not change its behavior.
+A refused action returns the status `SUPPRESSED`, and its audit event names the safeguard in `guard` (`kill_switch`, `not_allowed`, `cooldown`, `daily_limit`, `pending_approval`, or `rejected`); `guard` is `null` otherwise. An attempt counts toward the cooldown and the cap when it starts, so a failing action cannot retry in a loop. Execution history is kept in `logs/action_state.json`, or in Postgres with `DATABASE_URL`, and survives restarts. Dry-run results, `KEEP`, and a local-only `BLOCK_DEPLOYMENT` (no deployment platform) pass through unchanged. The API uses a dry-run executor unless `ALLOWED_REAL_ACTIONS` is set, so by default the safeguards do not change its behavior.
 
 #### Real Actions from the API
 
@@ -436,7 +458,7 @@ A rollback restores the previous pod template, so the pod restarts, and settings
 
 #### Approving a Real Action
 
-When an action passes the first four checks, the guard creates an approval request in `logs/approvals.json` and suppresses the action with `pending_approval`; the audit event's `approval_id` names the request. Review and decide with:
+When an action passes the first four checks, the guard creates an approval request in `logs/approvals.json` (in Postgres with `DATABASE_URL`) and suppresses the action with `pending_approval`; the audit event's `approval_id` names the request. Review and decide with:
 
 ```bash
 python -m ml_sentinel.control.approvals list

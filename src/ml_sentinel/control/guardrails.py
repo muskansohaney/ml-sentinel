@@ -7,12 +7,22 @@ the daily cap has room, and a person has approved the request. Otherwise
 the action is suppressed and the reason is returned for the audit log.
 BLOCK_DEPLOYMENT is guarded the same way when the executor has a deployment
 platform, because it then changes the cluster.
+
+State lives in files under ``logs/`` by default. With a ``database_url``,
+safeguard history, approvals, and the kill switch live in Postgres, so
+every API replica enforces the same cooldowns, cap, and approvals. Turn
+the shared kill switch on or off with::
+
+    python -m ml_sentinel.control.guardrails kill-switch on --by <name>
+    python -m ml_sentinel.control.guardrails kill-switch off --by <name>
+    python -m ml_sentinel.control.guardrails kill-switch status
 """
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
-import json
+import os
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -27,6 +37,7 @@ from ml_sentinel.control.approvals import (
     ApprovalStore,
 )
 from ml_sentinel.policy.engine import PolicyAction
+from ml_sentinel.storage import is_postgres, locked_document, read_document
 
 
 # Actions that change which model serves. KEEP does nothing, and
@@ -38,6 +49,9 @@ ALLOWABLE_ACTIONS = MODEL_CHANGING_ACTIONS | {PolicyAction.BLOCK_DEPLOYMENT}
 DEFAULT_KILL_SWITCH_PATH = Path("logs/actions.disabled")
 DEFAULT_STATE_PATH = Path("logs/action_state.json")
 DAY = timedelta(days=1)
+# Rows of the state_documents table on Postgres.
+STATE_DOCUMENT = "action_state"
+KILL_SWITCH_DOCUMENT = "kill_switch"
 
 
 @dataclass(frozen=True)
@@ -46,7 +60,9 @@ class GuardPolicy:
 
     No action is allowed unless listed in ``allowed_actions``. Paths left
     as ``None`` use the module defaults under ``logs/``, read when the
-    policy is created so tests can redirect them.
+    policy is created so tests can redirect them. A ``database_url`` keeps
+    history, approvals, and the kill switch in Postgres instead; the kill
+    switch file is still honored as well.
     """
 
     allowed_actions: frozenset[PolicyAction] = frozenset()
@@ -64,8 +80,11 @@ class GuardPolicy:
     require_approval: bool = True
     approvals_path: Path | None = None
     approval_ttl: timedelta = DEFAULT_APPROVAL_TTL
+    database_url: str | None = None
 
     def __post_init__(self) -> None:
+        if self.database_url is not None and not is_postgres(self.database_url):
+            raise ValueError("database_url must be a postgresql:// URL.")
         defaults = {
             "kill_switch_path": DEFAULT_KILL_SWITCH_PATH,
             "state_path": DEFAULT_STATE_PATH,
@@ -83,6 +102,14 @@ class GuardPolicy:
         if self.max_actions_per_day < 1:
             raise ValueError("max_actions_per_day must be at least one.")
 
+    @property
+    def state_location(self) -> str | Path:
+        return self.database_url or self.state_path
+
+    @property
+    def approvals_location(self) -> str | Path:
+        return self.database_url or self.approvals_path
+
 
 class GuardedExecutor:
     """Run an executor's real actions only when every safeguard passes."""
@@ -99,7 +126,7 @@ class GuardedExecutor:
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = threading.Lock()
         self.approvals = ApprovalStore(
-            self.policy.approvals_path,
+            self.policy.approvals_location,
             ttl=self.policy.approval_ttl,
             clock=self._clock,
         )
@@ -118,9 +145,13 @@ class GuardedExecutor:
         if self.executor.dry_run or action not in self.guarded_actions:
             return self.executor.execute(action)
 
-        with self._lock:
+        # The thread lock orders this process; the document lock orders
+        # every process and replica sharing the state.
+        with self._lock, locked_document(
+            self.policy.state_location, STATE_DOCUMENT
+        ) as state:
             now = self._clock()
-            history = self._load_history(now)
+            history = _recent_history(state.get("executions", []), now)
             refusal = self._check(action, now, history)
             if refusal is not None:
                 return refusal
@@ -135,7 +166,7 @@ class GuardedExecutor:
             # Record the attempt before running it, so a failing or crashing
             # action still counts toward the cooldown and the daily cap.
             history.append({"action": action.value, "timestamp": now.isoformat()})
-            self._save_history(history)
+            state["executions"] = history
 
         result = self.executor.execute(action)
         if approval_id is None:
@@ -178,6 +209,16 @@ class GuardedExecutor:
                 "Real actions are disabled by the kill switch at "
                 f"{self.policy.kill_switch_path}.",
             )
+        if self.policy.database_url:
+            switch = kill_switch_status(self.policy.database_url)
+            if switch.get("enabled"):
+                return _suppressed(
+                    action,
+                    "kill_switch",
+                    "Real actions are disabled by the shared kill switch, "
+                    f"turned on by {switch.get('set_by')} at "
+                    f"{switch.get('set_at')}.",
+                )
 
         if action not in self.policy.allowed_actions:
             return _suppressed(
@@ -221,30 +262,41 @@ class GuardedExecutor:
 
         return None
 
-    def _load_history(self, now: datetime) -> list[dict[str, str]]:
-        path = Path(self.policy.state_path)
-        if not path.exists():
-            return []
-        history = json.loads(path.read_text(encoding="utf-8")).get("executions", [])
-        # Keep the last day for the cap and the latest run of each action
-        # for its cooldown; older entries are no longer needed.
-        latest = {entry["action"]: entry for entry in history}
-        return [
-            entry
-            for entry in history
-            if now - datetime.fromisoformat(entry["timestamp"]) < DAY
-            or latest[entry["action"]] is entry
-        ]
 
-    def _save_history(self, history: list[dict[str, str]]) -> None:
-        path = Path(self.policy.state_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps({"executions": history}, indent=2) + "\n",
-            encoding="utf-8",
+def _recent_history(
+    history: list[dict[str, str]],
+    now: datetime,
+) -> list[dict[str, str]]:
+    """Keep the last day for the cap and each action's latest run for its
+    cooldown; older entries are no longer needed."""
+
+    latest = {entry["action"]: entry for entry in history}
+    return [
+        entry
+        for entry in history
+        if now - datetime.fromisoformat(entry["timestamp"]) < DAY
+        or latest[entry["action"]] is entry
+    ]
+
+
+def kill_switch_status(database_url: str) -> dict:
+    """The shared kill switch: ``enabled``, ``set_by`` and ``set_at``."""
+
+    return read_document(database_url, KILL_SWITCH_DOCUMENT)
+
+
+def set_kill_switch(database_url: str, enabled: bool, set_by: str) -> dict:
+    """Turn the shared kill switch on or off for every replica."""
+
+    if not set_by.strip():
+        raise ValueError("Turning the kill switch needs the name of who did it.")
+    with locked_document(database_url, KILL_SWITCH_DOCUMENT) as switch:
+        switch.update(
+            enabled=enabled,
+            set_by=set_by,
+            set_at=datetime.now(timezone.utc).isoformat(),
         )
-        temporary.replace(path)
+        return dict(switch)
 
 
 def _suppressed(
@@ -259,3 +311,49 @@ def _suppressed(
         message=f"{action.value} suppressed: {message}",
         details={"guard": guard, **details},
     )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Turn the shared kill switch for real actions on or off.",
+    )
+    parser.add_argument(
+        "--database-url",
+        default=os.getenv("DATABASE_URL", "").strip(),
+        help="Postgres URL (default: DATABASE_URL).",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    switch = commands.add_parser("kill-switch", help="Show or change it.")
+    switch.add_argument("state", choices=("on", "off", "status"))
+    switch.add_argument("--by", default="", help="Who changed it.")
+    args = parser.parse_args(argv)
+
+    if not is_postgres(args.database_url):
+        print(
+            "error: the shared kill switch needs DATABASE_URL. Without it, "
+            f"create or remove the file {DEFAULT_KILL_SWITCH_PATH} instead."
+        )
+        return 1
+    if args.state == "status":
+        status = kill_switch_status(args.database_url)
+    else:
+        try:
+            status = set_kill_switch(
+                args.database_url, args.state == "on", args.by
+            )
+        except ValueError as error:
+            print(f"error: {error}")
+            return 1
+    if not status:
+        print("The shared kill switch is off; it has never been set.")
+        return 0
+    state = "on" if status["enabled"] else "off"
+    print(
+        f"The shared kill switch is {state}, set by {status['set_by']} "
+        f"at {status['set_at']}."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

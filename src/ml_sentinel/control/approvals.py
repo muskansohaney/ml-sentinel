@@ -14,7 +14,6 @@ used once. Requests expire, so a stale approval cannot run later.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import uuid
 from collections.abc import Iterator
@@ -23,12 +22,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-try:  # Serialize the API and the command line on POSIX systems.
-    import fcntl
-except ImportError:  # pragma: no cover - Windows
-    fcntl = None
+from ml_sentinel.storage import is_postgres, locked_document, read_document
 
 DEFAULT_APPROVALS_PATH = Path("logs/approvals.json")
+# Row of the state_documents table that holds requests on Postgres.
+APPROVALS_DOCUMENT = "approvals"
 DEFAULT_APPROVAL_TTL = timedelta(hours=24)
 
 PENDING = "pending"
@@ -48,7 +46,11 @@ class ApprovalNotFound(ApprovalError):
 
 
 class ApprovalStore:
-    """Approval requests kept in a JSON file."""
+    """Approval requests kept in a JSON file or in Postgres.
+
+    ``path`` is a JSON file, or a ``postgresql://`` URL so every API
+    replica and the command line share the same requests.
+    """
 
     def __init__(
         self,
@@ -57,7 +59,8 @@ class ApprovalStore:
         ttl: timedelta = DEFAULT_APPROVAL_TTL,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
-        self.path = Path(DEFAULT_APPROVALS_PATH if path is None else path)
+        location = DEFAULT_APPROVALS_PATH if path is None else path
+        self.path = location if is_postgres(location) else Path(location)
         self.ttl = ttl
         self._clock = clock or (lambda: datetime.now(timezone.utc))
 
@@ -114,9 +117,7 @@ class ApprovalStore:
         creates the file and reads it only after an atomic replace.
         """
 
-        if not self.path.exists():
-            return {}
-        records = json.loads(self.path.read_text(encoding="utf-8"))["requests"]
+        records = read_document(self.path, APPROVALS_DOCUMENT).get("requests", [])
         now = self._clock()
         counts: dict[str, int] = {}
         for record in records:
@@ -155,18 +156,10 @@ class ApprovalStore:
 
     @contextmanager
     def _records(self) -> Iterator[list[dict[str, Any]]]:
-        """Load, expire, and save records under an exclusive file lock."""
+        """Load, expire, and save records under an exclusive lock."""
 
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        lock_path = self.path.with_suffix(self.path.suffix + ".lock")
-        with open(lock_path, "w", encoding="utf-8") as lock:
-            if fcntl is not None:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-            records: list[dict[str, Any]] = []
-            if self.path.exists():
-                records = json.loads(self.path.read_text(encoding="utf-8"))[
-                    "requests"
-                ]
+        with locked_document(self.path, APPROVALS_DOCUMENT) as document:
+            records: list[dict[str, Any]] = document.setdefault("requests", [])
             now = self._clock()
             for record in records:
                 if record["status"] in OPEN_STATUSES and now >= datetime.fromisoformat(
@@ -174,12 +167,6 @@ class ApprovalStore:
                 ):
                     record["status"] = EXPIRED
             yield records
-            temporary = self.path.with_suffix(self.path.suffix + ".tmp")
-            temporary.write_text(
-                json.dumps({"requests": records}, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            os.replace(temporary, self.path)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -188,8 +175,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--path",
-        default=str(DEFAULT_APPROVALS_PATH),
-        help="Approval requests file (default: %(default)s).",
+        default=os.getenv("DATABASE_URL", "").strip() or str(DEFAULT_APPROVALS_PATH),
+        help=(
+            "Approval requests file, or a postgresql:// URL "
+            "(default: DATABASE_URL if set, else %s)." % DEFAULT_APPROVALS_PATH
+        ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("list", help="Show approval requests.")

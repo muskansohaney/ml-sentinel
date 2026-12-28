@@ -9,6 +9,8 @@ the backend.
 from __future__ import annotations
 
 import atexit
+import json
+import os
 import sqlite3
 import threading
 import zlib
@@ -17,6 +19,11 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+try:  # File locks serialize local processes on POSIX systems.
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None
 
 
 POSTGRES_SCHEMES = ("postgresql://", "postgres://")
@@ -150,3 +157,158 @@ def ensure_schema_once(connection: Connection, location: str | Path,
         create(schema_connection)
     with _schema_lock:
         _ready_schemas.add(key)
+
+
+# Small JSON documents, such as approval requests and safeguard history,
+# read and rewritten whole under a lock. On Postgres each is a row of
+# ``state_documents``; locally each is its own JSON file.
+
+
+def _create_documents(connection: Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS state_documents (
+            name TEXT PRIMARY KEY,
+            body JSONB NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """
+    )
+
+
+def _document_lock_path(path: Path) -> Path:
+    return path.with_suffix(path.suffix + ".lock")
+
+
+@contextmanager
+def locked_document(location: str | Path, name: str) -> Iterator[dict]:
+    """Yield a JSON document to change, holding its lock, and save it.
+
+    ``location`` is a JSON file, or a Postgres URL where ``name`` picks the
+    row. The lock is a file lock or a Postgres advisory lock, so API
+    processes, replicas, and command-line tools take turns. The document
+    is written back only when it changed.
+    """
+
+    if is_postgres(location):
+        from psycopg.types.json import Jsonb
+
+        with connect(location) as connection:
+            ensure_schema_once(
+                connection, location, "state_documents", _create_documents
+            )
+            connection.execute(
+                "SELECT pg_advisory_xact_lock(?)",
+                (advisory_key(f"document:{name}"),),
+            )
+            row = connection.execute(
+                "SELECT body FROM state_documents WHERE name = ?", (name,)
+            ).fetchone()
+            document = row[0] if row else {}
+            original = json.dumps(document, sort_keys=True)
+            yield document
+            if json.dumps(document, sort_keys=True) != original:
+                connection.execute(
+                    """
+                    INSERT INTO state_documents (name, body, updated_at)
+                    VALUES (?, ?, now())
+                    ON CONFLICT (name)
+                    DO UPDATE SET body = EXCLUDED.body, updated_at = now()
+                    """,
+                    (name, Jsonb(document)),
+                )
+        return
+
+    path = Path(location)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(_document_lock_path(path), "w", encoding="utf-8") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        document = (
+            json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        )
+        original = json.dumps(document, sort_keys=True)
+        yield document
+        if json.dumps(document, sort_keys=True) != original:
+            # Readers that take no lock see the old or the new file whole.
+            temporary = path.with_suffix(path.suffix + ".tmp")
+            temporary.write_text(
+                json.dumps(document, indent=2) + "\n", encoding="utf-8"
+            )
+            os.replace(temporary, path)
+
+
+def read_document(location: str | Path, name: str) -> dict:
+    """Read a JSON document without locking or creating anything."""
+
+    if is_postgres(location):
+        with connect(location) as connection:
+            ensure_schema_once(
+                connection, location, "state_documents", _create_documents
+            )
+            row = connection.execute(
+                "SELECT body FROM state_documents WHERE name = ?", (name,)
+            ).fetchone()
+        return row[0] if row else {}
+    path = Path(location)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+# Audit events: appended, never changed. A JSON Lines file locally, or the
+# ``decision_events`` table on Postgres.
+
+
+def _create_events(connection: Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decision_events (
+            id BIGSERIAL PRIMARY KEY,
+            recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            event JSONB NOT NULL
+        )
+        """
+    )
+
+
+def append_event(location: str | Path, event: dict) -> None:
+    """Append one audit event."""
+
+    if is_postgres(location):
+        from psycopg.types.json import Jsonb
+
+        with connect(location) as connection:
+            ensure_schema_once(
+                connection, location, "decision_events", _create_events
+            )
+            connection.execute(
+                "INSERT INTO decision_events (event) VALUES (?)",
+                (Jsonb(event),),
+            )
+        return
+    path = Path(location)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(event) + "\n")
+
+
+def recent_events(location: str | Path, limit: int = 20) -> list[dict]:
+    """Return up to ``limit`` most recent audit events, oldest first."""
+
+    if limit < 1:
+        raise ValueError("limit must be at least one.")
+    if is_postgres(location):
+        with connect(location) as connection:
+            ensure_schema_once(
+                connection, location, "decision_events", _create_events
+            )
+            rows = connection.execute(
+                "SELECT event FROM decision_events ORDER BY id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [row[0] for row in reversed(rows)]
+    path = Path(location)
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8") as file:
+        lines = [line for line in file if line.strip()]
+    return [json.loads(line) for line in lines[-limit:]]

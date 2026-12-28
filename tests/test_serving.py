@@ -1294,9 +1294,22 @@ def test_approval_token_must_be_long_enough():
         app_module._approval_token("short-token")
 
 
-def test_approvals_can_be_decided_through_the_api(client, monkeypatch):
+@pytest.mark.parametrize("backend", ["files", "postgres"])
+def test_approvals_can_be_decided_through_the_api(
+    client, monkeypatch, request, backend
+):
     import ml_sentinel.serving.app as app_module
-    from ml_sentinel.control.approvals import ApprovalStore
+    from ml_sentinel.control.approvals import ApprovalStore as FileOrUrlStore
+
+    # With DATABASE_URL, the endpoints and every replica's guard share
+    # approval requests in Postgres.
+    location = None
+    if backend == "postgres":
+        location = request.getfixturevalue("postgres_url")
+        monkeypatch.setattr(app_module, "DATABASE_URL", location)
+
+    def ApprovalStore():
+        return FileOrUrlStore(location)
 
     monkeypatch.setattr(app_module, "APPROVAL_TOKEN", APPROVAL_TEST_TOKEN)
     auth = {"Authorization": f"Bearer {APPROVAL_TEST_TOKEN}"}

@@ -37,14 +37,22 @@ class Clock:
         self.now += timedelta(**kwargs)
 
 
-@pytest.fixture
-def guard(tmp_path):
+@pytest.fixture(params=["files", "postgres"])
+def guard(request, tmp_path):
+    """Build guarded executors on files, then on a shared Postgres."""
+
     clock = Clock()
+    database_url = (
+        request.getfixturevalue("postgres_url")
+        if request.param == "postgres"
+        else None
+    )
 
     def build(executor=None, **policy):
         policy.setdefault("kill_switch_path", tmp_path / "actions.disabled")
         policy.setdefault("state_path", tmp_path / "action_state.json")
         policy.setdefault("approvals_path", tmp_path / "approvals.json")
+        policy.setdefault("database_url", database_url)
         # Approval has its own tests; the others check one safeguard each.
         policy.setdefault("require_approval", False)
         executor = executor or FakeRealExecutor()
@@ -53,6 +61,9 @@ def guard(tmp_path):
 
     build.clock = clock
     build.tmp_path = tmp_path
+    build.database_url = database_url
+    # Where approval requests live, for the approvals command line.
+    build.approvals_location = database_url or str(tmp_path / "approvals.json")
     return build
 
 
@@ -176,7 +187,13 @@ def test_history_survives_a_restart_and_drops_old_entries(guard):
 
     guard.clock.advance(days=3)
     restarted.execute(PolicyAction.ROLLBACK)
-    state = json.loads((guard.tmp_path / "action_state.json").read_text())
+    from ml_sentinel.control.guardrails import STATE_DOCUMENT
+    from ml_sentinel.storage import read_document
+
+    state = read_document(
+        guard.database_url or guard.tmp_path / "action_state.json",
+        STATE_DOCUMENT,
+    )
     # Only the latest retrain is kept once it is older than a day.
     assert [entry["action"] for entry in state["executions"]] == [
         "RETRAIN",
@@ -215,10 +232,12 @@ def test_controller_audits_a_suppressed_action(guard, isolated_audit_log):
     assert event["guard"] == "not_allowed"
 
 
-def approvals_cli(tmp_path, *args):
+def approvals_cli(guard, *args):
+    """Run the approvals command line on the store the guard uses."""
+
     from ml_sentinel.control.approvals import main
 
-    return main(["--path", str(tmp_path / "approvals.json"), *args])
+    return main(["--path", guard.approvals_location, *args])
 
 
 def test_real_action_waits_for_approval_and_uses_it_once(guard, capsys):
@@ -235,7 +254,7 @@ def test_real_action_waits_for_approval_and_uses_it_once(guard, capsys):
     assert executor.actions == []
 
     request_id = first.details["approval_id"]
-    assert approvals_cli(guard.tmp_path, "approve", request_id, "--by", "ops") == 0
+    assert approvals_cli(guard, "approve", request_id, "--by", "ops") == 0
     assert "Nothing runs now" in capsys.readouterr().out
     assert executor.actions == []  # approving alone runs nothing
 
@@ -254,7 +273,7 @@ def test_real_action_waits_for_approval_and_uses_it_once(guard, capsys):
 def test_rejected_request_holds_until_it_expires(guard):
     guarded, executor = guard(allowed_actions=ALLOW_BOTH, require_approval=True)
     request_id = guarded.execute(PolicyAction.RETRAIN).details["approval_id"]
-    assert approvals_cli(guard.tmp_path, "reject", request_id, "--by", "ops") == 0
+    assert approvals_cli(guard, "reject", request_id, "--by", "ops") == 0
 
     guard.clock.advance(hours=1)
     rejected = guarded.execute(PolicyAction.RETRAIN)
@@ -270,7 +289,7 @@ def test_rejected_request_holds_until_it_expires(guard):
 def test_approval_expires_unused(guard):
     guarded, executor = guard(allowed_actions=ALLOW_BOTH, require_approval=True)
     request_id = guarded.execute(PolicyAction.ROLLBACK).details["approval_id"]
-    approvals_cli(guard.tmp_path, "approve", request_id, "--by", "ops")
+    approvals_cli(guard, "approve", request_id, "--by", "ops")
 
     guard.clock.advance(hours=25)
     result = guarded.execute(PolicyAction.ROLLBACK)
@@ -286,7 +305,7 @@ def test_approval_expires_unused(guard):
 def test_approval_for_one_action_does_not_run_another(guard):
     guarded, executor = guard(allowed_actions=ALLOW_BOTH, require_approval=True)
     request_id = guarded.execute(PolicyAction.RETRAIN).details["approval_id"]
-    approvals_cli(guard.tmp_path, "approve", request_id, "--by", "ops")
+    approvals_cli(guard, "approve", request_id, "--by", "ops")
 
     result = guarded.execute(PolicyAction.ROLLBACK)
 
@@ -307,13 +326,13 @@ def test_approval_command_rejects_bad_decisions(guard, capsys):
     guarded, _ = guard(allowed_actions=ALLOW_BOTH, require_approval=True)
     request_id = guarded.execute(PolicyAction.ROLLBACK).details["approval_id"]
 
-    assert approvals_cli(guard.tmp_path, "approve", "missing", "--by", "ops") == 1
-    assert approvals_cli(guard.tmp_path, "approve", request_id, "--by", " ") == 1
-    assert approvals_cli(guard.tmp_path, "approve", request_id, "--by", "ops") == 0
-    assert approvals_cli(guard.tmp_path, "reject", request_id, "--by", "ops") == 1
+    assert approvals_cli(guard, "approve", "missing", "--by", "ops") == 1
+    assert approvals_cli(guard, "approve", request_id, "--by", " ") == 1
+    assert approvals_cli(guard, "approve", request_id, "--by", "ops") == 0
+    assert approvals_cli(guard, "reject", request_id, "--by", "ops") == 1
     assert "not pending" in capsys.readouterr().out
 
-    assert approvals_cli(guard.tmp_path, "list") == 0
+    assert approvals_cli(guard, "list") == 0
     listing = capsys.readouterr().out
     assert request_id in listing and "approved by ops" in listing
 

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from ml_sentinel.config.settings import (
     DATABASE_URL,
-    DECISION_LOG_PATH,
+    DECISION_LOG_PATH as DECISION_LOG_FILE,
     MONITORING_DB_PATH as MONITORING_DB_FILE,
     REFERENCE_DATA_PATH,
 )
@@ -134,6 +134,8 @@ logger = logging.getLogger(__name__)
 # Recent predictions: a local SQLite file by default, or Postgres when
 # DATABASE_URL is set, so every API replica reads and writes the same rows.
 MONITORING_DB_PATH = DATABASE_URL or MONITORING_DB_FILE
+# The audit log follows the same choice: a JSON Lines file or Postgres.
+DECISION_LOG_PATH = DATABASE_URL or DECISION_LOG_FILE
 
 MAX_CHAOS_PREDICTION_DELAY_MS = 10_000.0
 
@@ -198,7 +200,9 @@ def build_action_executor(
             deployment_platform=adapter,
             rollback_target="deployment",
         ),
-        GuardPolicy(allowed_actions=allowed),
+        # With DATABASE_URL, every replica shares cooldowns, the daily cap,
+        # approvals, and the kill switch.
+        GuardPolicy(allowed_actions=allowed, database_url=DATABASE_URL or None),
     )
 
 
@@ -226,7 +230,7 @@ def approval_store() -> ApprovalStore:
     """The safeguards' store when real actions are enabled, else the default."""
 
     store = getattr(ACTION_EXECUTOR, "approvals", None)
-    return store if store is not None else ApprovalStore()
+    return store if store is not None else ApprovalStore(DATABASE_URL or None)
 
 
 @asynccontextmanager
