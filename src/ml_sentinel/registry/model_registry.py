@@ -7,6 +7,10 @@ from mlflow import MlflowClient
 
 MODEL_NAME = "ml-sentinel-model"
 
+# Tag on model versions the canary demo registers. Rollback never selects
+# them, so a deliberately broken demo model cannot become production.
+CANARY_DEMO_TAG = "ml_sentinel.canary_demo"
+
 
 def get_client() -> MlflowClient:
     """Return an MLflow client using the configured tracking backend."""
@@ -74,7 +78,10 @@ def get_previous_version(
     model_name: str = MODEL_NAME,
     current_version: str | None = None,
 ):
-    """Return the highest registered version below the current version."""
+    """Return the highest registered version below the current version.
+
+    Versions tagged by the canary demo are skipped.
+    """
     client = get_client()
 
     versions = list(
@@ -100,6 +107,7 @@ def get_previous_version(
         version
         for version in versions
         if int(version.version) < current_number
+        and CANARY_DEMO_TAG not in (version.tags or {})
     ]
 
     if not previous_versions:

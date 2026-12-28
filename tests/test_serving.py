@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import mlflow
 import numpy as np
 import pandas as pd
@@ -1367,3 +1369,40 @@ def test_chaos_prediction_delay_counts_as_serving_latency(client, tmp_path, monk
     assert response.status_code == 200
     average, _ = load_recent_latency(database, response.json()["model_version"])
     assert average >= 40.0
+
+
+def test_canary_demo_traffic_blocks_bad_candidate_and_pauses_split(
+    client, shadow_service, monkeypatch
+):
+    """The canary demo's traffic fills the comparison end to end."""
+
+    import ml_sentinel.serving.app as app_module
+    from ml_sentinel.chaos.canary_demo import canary_report, send_traffic
+    from ml_sentinel.chaos.runner import build_bad_candidate
+    from ml_sentinel.data.loader import load_dataset
+    from ml_sentinel.models.train import split_dataset
+    from ml_sentinel.models.training import train_model
+
+    reference = Path(__file__).resolve().parents[1] / "data/reference/reference.csv"
+    train_data, _ = split_dataset(load_dataset(reference))
+    monkeypatch.setattr(app_module, "MODEL", train_model(train_data))
+    use_candidate, _ = shadow_service
+    use_candidate(build_bad_candidate(train_data), "99")
+    monkeypatch.setattr(app_module, "CANARY_TRAFFIC_PERCENT_SETTING", 50.0)
+
+    served = send_traffic(
+        "http://testserver", 80, seed=11, session=client, timeout=None
+    )
+    report = canary_report("http://testserver", session=client, timeout=None)
+
+    assert {served_by for served_by, _ in served} == {"production", "candidate"}
+    assert report["candidate_version"] == "99"
+    assert report["labeled_count"] == 80
+    assert report["decision"] == "BLOCK"
+    assert report["candidate_accuracy"] < report["production_accuracy"]
+
+    # Once blocked, the split pauses and production serves every request.
+    after_block = send_traffic(
+        "http://testserver", 20, seed=12, session=client, timeout=None
+    )
+    assert {served_by for served_by, _ in after_block} == {"production"}

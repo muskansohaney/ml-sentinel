@@ -56,7 +56,7 @@ Everything below runs locally without AWS. Actions that change models, such as r
 - Experiment tracking and model versioning with MLflow
 - Cross-validated model evaluation and optional candidate benchmarks
 - Validation and canary-checked promotion through the `production` alias
-- Rollback to the previous registered version
+- Rollback to the previous registered version, skipping canary demo versions
 - Serving that follows the `production` alias without a restart
 
 ### ML Observability
@@ -332,6 +332,31 @@ Set `CANARY_TRAFFIC_PERCENT` (0 to 100; 0 by default) to let the candidate serve
 The split has two safeguards. When the canary comparison decides `BLOCK`, the candidate stops serving traffic and production serves every request; it resumes only after a later comparison no longer blocks that version, or a different version is assigned the `candidate` alias. If the candidate fails on a request, production serves that request and `ml_sentinel_canary_fallback_total` increases.
 
 Production's quality, latency, and prediction drift only count requests production served, so candidate results never feed the reliability policy; feature drift still uses all recent requests, because both models see the same inputs. `/health` reports `candidate_version`, `canary_traffic_percent`, and `canary_traffic_active`, and Prometheus exports `ml_sentinel_canary_traffic_percent` and `ml_sentinel_canary_traffic_active`. The Grafana dashboard shows the split's status and the traffic each model version serves, and the `MLCanaryFallback` alert fires when the candidate fails on live requests; a pause is covered by `MLShadowCandidateBlocked`. The split never changes a registry alias; promoting the candidate remains a manual decision.
+
+### Canary Demo
+
+`ml_sentinel.chaos.canary_demo` fills the shadow canary and traffic split with data, so the dashboard's canary panels can be seen working. It needs a registry with a `production` model and a running API:
+
+```bash
+export PYTHONPATH=src
+# Train a candidate on inverted labels and assign it the candidate alias.
+python -m ml_sentinel.chaos.canary_demo register --kind bad
+# Send labeled normal traffic to the API and print the canary decision.
+python -m ml_sentinel.chaos.canary_demo traffic --url http://localhost:8000 --requests 200
+# Remove the candidate alias again.
+python -m ml_sentinel.chaos.canary_demo clear
+```
+
+`--kind healthy` trains the candidate the same way as production instead, so the comparison returns `PROMOTE`. Commands use `MLFLOW_TRACKING_URI` (`sqlite:///mlflow.db` by default), and `register --data` chooses the training file (`data/reference/reference.csv` by default). The API picks up the alias within `MODEL_REFRESH_INTERVAL_SECONDS`; start it with `CANARY_TRAFFIC_PERCENT` above 0 to see the split as well as shadow scoring. `traffic` takes `--delay` (seconds between requests) to spread requests over time for the dashboard, and `--seed` for repeatable traffic.
+
+The demo only changes the `candidate` alias. It refuses to run without a `production` model, checks that the `production` alias is unchanged afterwards, and never replaces or clears a `candidate` alias it did not assign. Each version it registers keeps the `ml_sentinel.canary_demo` tag after `clear`, and model rollback skips tagged versions, so a deliberately broken demo model can never become a rollback target.
+
+On a copy of the local registry, with production on version 7 and `CANARY_TRAFFIC_PERCENT=25`:
+
+| Candidate | Requests it served | Accuracy, production vs. candidate | Decision | Split afterwards |
+|---|---|---|---|---|
+| `bad` (version 8) | 29 of 120 | 0.642 vs. 0.358 | `BLOCK` | Paused |
+| `healthy` (version 9) | 25 of 120 | 0.642 vs. 0.633 | `PROMOTE` | Active |
 
 ## Reliability Policy
 
