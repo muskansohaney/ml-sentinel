@@ -107,8 +107,12 @@ A bad-model canary scenario trains a deliberately broken candidate on inverted l
 
 A stale-model scenario sends healthy traffic through the control loop with a supplied model age. The policy retrains with the reason `model_age_above_threshold` when the model is older than the configured maximum age (30 days by default) and no higher-priority latency, quality, or drift rule applies. The local API reads the production model version's MLflow registration time when it loads the model, reports `model_age_days` from `GET /monitoring/drift`, and supplies it to the policy. A rollback to an older version therefore reports that version's age. Reading model age does not modify the registry. These tests do not alter live traffic or invoke real deployment actions.
 
+To inject a latency fault into a running API, set `CHAOS_PREDICTION_DELAY_MS` (0 by default, at most 10000). Every prediction then waits that long inside the measured latency, as a slow release would, and the API logs a warning at startup. It is meant for chaos tests only; on Kubernetes, setting it in the Deployment creates a new revision that a [rollback](#kubernetes-adapter) removes.
+
 ### Not Yet Built
 - Real retraining or MLflow alias rollback from the API; it can only pause or roll back its Deployment
+- Fewer skew false positives: when labeled quality sits near its 0.6 threshold, sampling noise in one feature matches the suspected-skew pattern. On kind, normal traffic at quality 0.56 with one noisy feature asked to block the deployment; the request waited for approval and was rejected
+- A narrower rejection: rejecting a request holds every request for that action for 24 hours, so a genuine problem in that window is suppressed until the rejection expires
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
 
 ## Architecture
@@ -268,6 +272,8 @@ In the cluster, Prometheus scrapes the `ml-sentinel-api` Service and evaluates t
 Keep the local port at 5000 when forwarding MLflow: the server accepts only the hosts in its `--allowed-hosts` list and answers `403 Invalid Host header` to others, such as `localhost:15000`.
 
 These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-adapter` component and `ALLOWED_REAL_ACTIONS=BLOCK_DEPLOYMENT,ROLLBACK`. The API served predictions and evaluated monitoring in the pod; the service account could get and patch only its own Deployment and list ReplicaSets. A rollback waited for approval, then moved the Deployment from revision 2 to revision 1, restarting the pod with the audit log and cooldown intact. A block, after approval, paused the Deployment and held back a later template change until `kubectl rollout resume`.
+
+Real traffic also triggered both actions on kind, with no signals supplied by hand. Traffic came from a pod in the cluster running the project's data generator. A release that set `CHAOS_PREDICTION_DELAY_MS=800` pushed P95 latency to about 800 ms; within a minute the scheduled evaluation asked to roll back, `MLHighPredictionLatency` and `MLActionAwaitingApproval` reached Alertmanager, and after approval through `/approvals` the next evaluation rolled the Deployment back, latency returned to about 2 ms, and a repeated request was held by the cooldown. Training-serving skew traffic then lowered quality to 0.46 with only `temperature` drifting; after approval, the next evaluation paused the Deployment, and a later slow release stayed at zero replicas while the paused revision kept serving.
 
 Plan for about 6 GB of free disk for the kind node and the API, MLflow, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits; Alertmanager used about 20 MiB of its 128 Mi.
 

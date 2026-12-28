@@ -130,6 +130,31 @@ CANARY_TRAFFIC_PERCENT.set(CANARY_TRAFFIC_PERCENT_SETTING)
 
 logger = logging.getLogger(__name__)
 
+MAX_CHAOS_PREDICTION_DELAY_MS = 10_000.0
+
+
+def _chaos_prediction_delay_ms(value: str) -> float:
+    """Validate CHAOS_PREDICTION_DELAY_MS, a fault-injection setting."""
+
+    delay = float(value or "0")
+    if not 0 <= delay <= MAX_CHAOS_PREDICTION_DELAY_MS:
+        raise ValueError(
+            "CHAOS_PREDICTION_DELAY_MS must be between 0 and "
+            f"{MAX_CHAOS_PREDICTION_DELAY_MS:.0f}."
+        )
+    if delay:
+        logger.warning(
+            "Chaos testing: every prediction is delayed by %.0f ms.", delay
+        )
+    return delay
+
+
+# Chaos testing only: adds this delay to every prediction, inside the
+# measured latency, to simulate a slow release. 0 (the default) disables it.
+CHAOS_PREDICTION_DELAY_MS = _chaos_prediction_delay_ms(
+    os.getenv("CHAOS_PREDICTION_DELAY_MS", "0")
+)
+
 # Real actions the API may run. Both act on its own Kubernetes Deployment:
 # the API never moves the MLflow alias or retrains inside the pod.
 API_REAL_ACTIONS = frozenset({PolicyAction.BLOCK_DEPLOYMENT, PolicyAction.ROLLBACK})
@@ -1002,6 +1027,8 @@ def predict(request: PredictionRequest):
                 start_time = time.perf_counter()
         if served_by == "production":
             prediction = int(model.predict(features)[0])
+        if CHAOS_PREDICTION_DELAY_MS:
+            time.sleep(CHAOS_PREDICTION_DELAY_MS / 1000)
         latency_seconds = time.perf_counter() - start_time
 
         # The other model is scored after latency is measured and never

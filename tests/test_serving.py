@@ -1338,3 +1338,32 @@ def test_approvals_can_be_decided_through_the_api(client, monkeypatch):
     assert unnamed.status_code == 422
     # The guard uses the API's approval exactly as one made on the command line.
     assert ApprovalStore().take_approved("ROLLBACK")["id"] == rollback["id"]
+
+
+def test_chaos_prediction_delay_is_validated():
+    import ml_sentinel.serving.app as app_module
+
+    assert app_module._chaos_prediction_delay_ms("") == 0
+    assert app_module._chaos_prediction_delay_ms("800") == 800
+    for value in ("-1", "10001"):
+        with pytest.raises(ValueError, match="CHAOS_PREDICTION_DELAY_MS"):
+            app_module._chaos_prediction_delay_ms(value)
+    assert app_module.CHAOS_PREDICTION_DELAY_MS == 0
+
+
+def test_chaos_prediction_delay_counts_as_serving_latency(client, tmp_path, monkeypatch):
+    import ml_sentinel.serving.app as app_module
+    from ml_sentinel.monitoring.observations import load_recent_latency
+
+    database = tmp_path / "observations.sqlite3"
+    monkeypatch.setattr(app_module, "MONITORING_DB_PATH", database)
+    monkeypatch.setattr(app_module, "CHAOS_PREDICTION_DELAY_MS", 40.0)
+
+    response = client.post(
+        "/predict",
+        json={"temperature": 50.0, "pressure": 100.0, "vibration": 0.5, "load": 50.0},
+    )
+
+    assert response.status_code == 200
+    average, _ = load_recent_latency(database, response.json()["model_version"])
+    assert average >= 40.0
