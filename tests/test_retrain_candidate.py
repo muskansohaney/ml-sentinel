@@ -67,16 +67,16 @@ def registry(tmp_path, monkeypatch):
 
 @pytest.fixture
 def observations(tmp_path):
-    """A SQLite observation store with 120 labeled and 30 unlabeled rows."""
+    """A SQLite observation store with 200 labeled and 30 unlabeled rows."""
 
     path = tmp_path / "monitoring.sqlite3"
-    rows = generate_data(n_samples=150, scenario=DataScenario.NORMAL, seed=11)
+    rows = generate_data(n_samples=230, scenario=DataScenario.NORMAL, seed=11)
     for index, row in rows.iterrows():
         record_prediction(
             path,
             {column: row[column] for column in FEATURE_COLUMNS},
             prediction=int(row[TARGET_COLUMN]),
-            actual_target=int(row[TARGET_COLUMN]) if index < 120 else None,
+            actual_target=int(row[TARGET_COLUMN]) if index < 200 else None,
             model_version="1",
         )
     return path
@@ -101,8 +101,10 @@ def test_better_model_becomes_the_candidate_and_production_stays(
     assert result["decision"] == "CANDIDATE"
     assert result["candidate_version"] == "2"
     assert result["production_version"] == "1"
-    assert result["labeled_rows"] == 120
-    assert result["training_rows"] == 1500 + 120
+    assert result["labeled_rows"] == 200
+    # 80% of the recent rows train; the other 20% are only for validation.
+    assert result["training_rows"] == 1500 + 160
+    assert result["validation_rows"] == 40
     assert result["candidate_metric"] > result["production_metric"]
     candidate = _alias(registry, "candidate")
     assert str(candidate.version) == "2"
@@ -158,11 +160,11 @@ def test_a_candidate_set_by_someone_else_is_left_alone(
 def test_retraining_needs_enough_labeled_predictions(
     registry, reference_data, observations
 ):
-    with pytest.raises(RetrainError, match="Only 120 recent predictions have a label"):
+    with pytest.raises(RetrainError, match="Only 200 recent predictions have a label"):
         retrain_candidate(
             reference_path=reference_data,
             observations=observations,
-            min_labeled=121,
+            min_labeled=201,
         )
     assert len(registry.search_model_versions(f"name='{MODEL_NAME}'")) == 1
 
@@ -191,3 +193,54 @@ def test_cli_prints_the_result_and_fails_with_exit_code_one(
     failure = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
     assert failure["decision"] == "FAILED"
     assert "needs at least 500" in failure["error"]
+
+
+def test_both_models_are_scored_only_on_held_out_recent_rows(
+    registry, reference_data, observations, monkeypatch
+):
+    import pandas as pd
+
+    from ml_sentinel.monitoring.observations import load_labeled_observations
+
+    scored, trained = [], []
+    real_validate = retrain_module.validate_on_dataset
+    real_train = retrain_module.train_and_register
+
+    def recording_validate(**kwargs):
+        scored.append(kwargs["evaluation_data"])
+        return real_validate(**kwargs)
+
+    def recording_train(data_path, **kwargs):
+        trained.append(pd.read_csv(data_path))
+        return real_train(data_path=data_path, **kwargs)
+
+    monkeypatch.setattr(retrain_module, "validate_on_dataset", recording_validate)
+    monkeypatch.setattr(retrain_module, "train_and_register", recording_train)
+
+    retrain_candidate(reference_path=reference_data, observations=observations)
+
+    (validation,) = scored
+    (training,) = trained
+    key = FEATURE_COLUMNS + [TARGET_COLUMN]
+    recent = load_labeled_observations(observations)
+    validation_rows = set(map(tuple, validation[key].round(6).values))
+    assert len(validation) == 40
+    assert validation_rows <= set(map(tuple, recent[key].round(6).values))
+    assert not validation_rows & set(map(tuple, training[key].round(6).values))
+    assert set(validation[TARGET_COLUMN]) == {0, 1}
+
+
+def test_recent_labels_must_include_both_classes(registry, reference_data, tmp_path):
+    path = tmp_path / "one-class.sqlite3"
+    rows = generate_data(n_samples=200, scenario=DataScenario.NORMAL, seed=5)
+    for _, row in rows.iterrows():
+        record_prediction(
+            path,
+            {column: row[column] for column in FEATURE_COLUMNS},
+            prediction=1,
+            actual_target=1,
+            model_version="1",
+        )
+
+    with pytest.raises(RetrainError, match="both classes"):
+        retrain_candidate(reference_path=reference_data, observations=path)

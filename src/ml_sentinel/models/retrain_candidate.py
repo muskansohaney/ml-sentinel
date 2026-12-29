@@ -1,10 +1,13 @@
 """Retrain a model and offer it as the ``candidate``, never as production.
 
 This is what an approved RETRAIN runs, as a Kubernetes Job started by the
-API (see ``KubernetesJobLauncher``) or by hand. It trains on the reference
-data plus the most recent predictions that received a ground-truth label,
-then scores the new model and the ``production`` model on the same held-out
-rows, which the new model has not seen.
+API (see ``KubernetesRetrainLauncher``) or by hand. It uses the most recent
+predictions that received a ground-truth label, which reflect the data the
+API serves now. It holds out 20% of them, trains on the reference data plus
+the rest, and scores the new model and the ``production`` model on the
+held-out recent rows, which neither model was trained on. Scoring on
+reference rows instead would judge a model retrained after drift mostly on
+the old distribution.
 
 - If the new model scores at least as well, it gets the ``candidate``
   alias. The API's shadow canary then compares it with production on live
@@ -60,7 +63,9 @@ from ml_sentinel.registry.model_registry import (
 
 CANDIDATE_ALIAS = "candidate"
 PRODUCTION_ALIAS = "production"
-MIN_LABELED_OBSERVATIONS = 50
+# Holding out 20% of 150 leaves 30 recent rows to score both models on, the
+# minimum the shadow canary also needs for a decision.
+MIN_LABELED_OBSERVATIONS = 150
 
 
 class RetrainError(RuntimeError):
@@ -80,17 +85,31 @@ def build_training_data(
     *,
     limit: int = MAX_PRODUCTION_OBSERVATIONS,
     min_labeled: int = MIN_LABELED_OBSERVATIONS,
-) -> tuple[pd.DataFrame, int]:
-    """Reference rows plus recent labeled predictions, and how many were added."""
+) -> tuple[pd.DataFrame, pd.DataFrame, int]:
+    """Training data, the held-out recent rows to validate on, and how many
+    recent labeled rows were used.
+
+    Training data is the reference rows plus 80% of the recent labeled
+    predictions; the other 20% are held out for validation.
+    """
 
     reference = load_dataset(reference_path)[[*FEATURE_COLUMNS, TARGET_COLUMN]]
     labeled = load_labeled_observations(observations, limit=limit)
     if len(labeled) < min_labeled:
         raise RetrainError(
             f"Only {len(labeled)} recent predictions have a label; retraining "
-            f"needs at least {min_labeled}, so the new model reflects current data."
+            f"needs at least {min_labeled}, so the new model reflects current "
+            "data and can be scored on it."
         )
-    return pd.concat([reference, labeled], ignore_index=True), len(labeled)
+    classes = labeled[TARGET_COLUMN].value_counts()
+    if len(classes) < 2 or classes.min() < 2:
+        raise RetrainError(
+            "The recent labeled predictions do not include both classes at "
+            "least twice, so they cannot be split for a fair comparison."
+        )
+    recent_training, recent_validation = split_dataset(labeled)
+    training = pd.concat([reference, recent_training], ignore_index=True)
+    return training, recent_validation.reset_index(drop=True), len(labeled)
 
 
 def retrain_candidate(
@@ -123,7 +142,7 @@ def retrain_candidate(
             "let retraining offer a new candidate."
         )
 
-    dataset, labeled_rows = build_training_data(
+    dataset, validation_data, labeled_rows = build_training_data(
         reference_path,
         observations or DATABASE_URL or MONITORING_DB_PATH,
         min_labeled=min_labeled,
@@ -139,7 +158,6 @@ def retrain_candidate(
         )
 
     version = training["model_version"]
-    _, validation_data = split_dataset(dataset)
     validation = validate_on_dataset(
         candidate_version=version,
         current_version=str(production.version),
@@ -177,6 +195,7 @@ def retrain_candidate(
         "production_metric": validation.current_metric,
         "training_rows": len(dataset),
         "labeled_rows": labeled_rows,
+        "validation_rows": len(validation_data),
         "reason": reason,
         "finished_at": datetime.now(timezone.utc).isoformat(),
     }

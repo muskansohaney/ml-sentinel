@@ -112,7 +112,6 @@ To inject a latency fault into a running API, set `CHAOS_PREDICTION_DELAY_MS` (0
 
 ### Not Yet Built
 - Promotion or MLflow alias rollback from the API, by design: a person promotes a candidate, and the API only pauses or rolls back its Deployment
-- Retraining validation that weights recent data: the held-out rows are mostly reference data, so a model retrained after drift is judged mostly on the old distribution. On kind, a model retrained on 600 drifted rows scored 0.5995 against production's 0.6006 and was rejected
 - Fewer skew false positives: when labeled quality sits near its 0.6 threshold, sampling noise in one feature matches the suspected-skew pattern. On kind, normal traffic at quality 0.56 with one noisy feature asked to block the deployment; the request waited for approval and was rejected
 - A narrower rejection: rejecting a request holds every request for that action for 24 hours, so a genuine problem in that window is suppressed until the rejection expires
 - Cloud deployment: the [Terraform](#cloud-infrastructure) creates only S3 storage and an IAM policy, it is tested on an AWS emulator and has never been applied to AWS, and nothing runs the app in AWS
@@ -501,8 +500,8 @@ An approved `RETRAIN` starts a Kubernetes Job and is audited with the status `ST
 
 The Job runs `python -m ml_sentinel.models.retrain_candidate`, which you can also run by hand against any registry:
 
-1. It trains on the reference data plus the 1,000 most recent predictions that received a label, and needs at least 50 of them (`--min-labeled`).
-2. It scores the new model and the `production` model on the same held-out 20% of that data, which the new model has not seen.
+1. It takes the 1,000 most recent predictions that received a label, and needs at least 150 of them (`--min-labeled`), with both classes present. These reflect the data the API serves now.
+2. It holds out 20% of those recent rows, trains on the reference data plus the rest, and scores the new model and the `production` model on the held-out recent rows, which neither was trained on. With 150 labeled rows that is 30, the minimum the shadow canary also needs. Scoring on reference rows instead would judge a model retrained after drift mostly on the old distribution.
 3. A model that scores at least as well gets the `candidate` alias and the tag `ml_sentinel.retrain_job=accepted`. The [shadow canary](#drift-monitoring-api) then compares it with production on live traffic, and a person decides whether to promote it.
 4. A model that scores worse gets no alias and the tag `ml_sentinel.retrain_job=rejected`, and model rollback skips it.
 
@@ -527,6 +526,8 @@ kubectl -n ml-sentinel logs job/<name> | tail -1
 The `retrain-job` component grants `create` and `list` on Jobs in the namespace. Creating Jobs lets the API run any pod there, which is why it is a separate component; the Jobs the API itself creates have no Kubernetes API access.
 
 On kind, with both API replicas sharing Postgres and `ALLOWED_REAL_ACTIONS=RETRAIN`, 600 labeled drifted requests made the scheduled check ask for retraining. Before approval, no Job existed. After approval through `/approvals`, the next check started the Job 8 seconds later, and it finished in 10 seconds. It trained on 5,600 rows, scored 0.5995 against production's 0.6006, and rejected its model: version 2 got the `rejected` tag and no alias, and `production` stayed at version 1. The policy kept asking for retraining, and the cooldown held it: no second Job started.
+
+That run used the earlier rule, which scored both models on a held-out 20% of all training data, mostly reference rows. Repeating it locally with the same reference data and 600 drifted rows, the new rule scored the retrained model 0.6043 against production's 0.5943 on 120 held-out recent rows and made it the candidate, where the earlier rule gave 0.5988 against 0.6006 on 1,120 rows and rejected it. The margin is small and 120 rows is a modest sample, which is why a candidate still passes the shadow canary on live traffic and a person's decision before promotion.
 
 #### Approving a Real Action
 
