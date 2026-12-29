@@ -232,7 +232,7 @@ pytest -q
 docker build --tag ml-sentinel:local .
 ```
 
-The test suite includes a local MLflow acceptance path that trains and registers a model in a temporary SQLite store, serves predictions, and evaluates monitoring. It does not access AWS or promote a model outside its isolated test registry.
+The test suite includes a local MLflow acceptance path that trains and registers a model in a temporary SQLite store, serves predictions, and evaluates monitoring. It does not access AWS or promote a model outside its isolated test registry. Test registries keep their model files and training output in temporary folders; a check fails any test module that adds files to `mlruns/` or `models/`, where the real registry's artifacts and the default model output live.
 
 `pytest.ini` filters a few known warnings from third-party libraries, so a clean run reports no warnings. A warning that appears points at new project code or a dependency change and is worth checking.
 

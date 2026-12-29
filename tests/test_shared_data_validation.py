@@ -23,6 +23,9 @@ from ml_sentinel.registry.model_registry import MODEL_NAME, promote_model
 def isolated_registry(tmp_path, monkeypatch):
     """Point every MLflow call, including training, at a temporary store."""
 
+    # Model artifacts and training output are written relative to the
+    # working directory; keep them out of the repository.
+    monkeypatch.chdir(tmp_path)
     tracking_uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
     monkeypatch.setenv("MLFLOW_TRACKING_URI", tracking_uri)
     mlflow.set_tracking_uri(tracking_uri)

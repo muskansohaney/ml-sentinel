@@ -31,6 +31,11 @@ def local_mlflow_tracking_uri(tmp_path):
     previous_tracking_uri = mlflow.get_tracking_uri()
     tracking_uri = f"sqlite:///{tmp_path / 'acceptance-mlflow.db'}"
     mlflow.set_tracking_uri(tracking_uri)
+    # Training uses the "ml-sentinel" experiment. Created here with its own
+    # artifact location, its model files stay out of the repository's mlruns/.
+    mlflow.create_experiment(
+        "ml-sentinel", artifact_location=(tmp_path / "artifacts").as_uri()
+    )
     try:
         yield tracking_uri
     finally:
@@ -46,6 +51,11 @@ def client(tmp_path_factory):
 
     client = mlflow.MlflowClient()
     model_name = "ml-sentinel-model"
+    # Without an artifact location, MLflow writes model files to ./mlruns in
+    # the repository, next to the real registry's artifacts.
+    mlflow.create_experiment(
+        "serving-test", artifact_location=(db_path.parent / "artifacts").as_uri()
+    )
     mlflow.set_experiment("serving-test")
     X, y = make_classification(
         n_samples=100,

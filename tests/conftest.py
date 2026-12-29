@@ -1,8 +1,41 @@
+from pathlib import Path
+
 import pytest
 
 import ml_sentinel.control.approvals as approvals_module
 import ml_sentinel.control.controller as controller_module
 import ml_sentinel.control.guardrails as guardrails_module
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# The real registry keeps its model files in mlruns/, and training writes
+# models/model.joblib by default. Tests must use temporary folders instead.
+PROTECTED_DIRS = ("mlruns", "models")
+
+
+def _files_under(folders):
+    return {
+        path
+        for folder in folders
+        if (REPO_ROOT / folder).exists()
+        for path in (REPO_ROOT / folder).rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.fixture(autouse=True, scope="module")
+def no_files_written_to_the_repository(request):
+    """Fail a test module that adds files to mlruns/ or models/."""
+
+    before = _files_under(PROTECTED_DIRS)
+    yield
+    added = sorted(_files_under(PROTECTED_DIRS) - before)
+    if added:
+        shown = "\n".join(str(path.relative_to(REPO_ROOT)) for path in added[:5])
+        pytest.fail(
+            f"{request.module.__name__} wrote {len(added)} files into the "
+            f"repository; point MLflow artifacts and model output at tmp_path:\n{shown}"
+        )
 
 
 @pytest.fixture(autouse=True)
