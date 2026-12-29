@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from ml_sentinel.data.schema import FEATURE_COLUMNS
+from ml_sentinel.data.schema import FEATURE_COLUMNS, TARGET_COLUMN
 from ml_sentinel.monitoring.signals import QualitySnapshot
 from ml_sentinel.storage import (
     Connection,
@@ -313,3 +313,41 @@ def load_shadow_comparison(
             incorrect=len(rows) - shadow_correct,
         ),
     )
+
+
+def load_labeled_observations(
+    database_path: str | Path,
+    *,
+    limit: int = MAX_PRODUCTION_OBSERVATIONS,
+) -> pd.DataFrame:
+    """The most recent predictions that received a ground-truth label.
+
+    Returns the feature columns and the label as ``target``, oldest first,
+    ready to be added to a training dataset.
+    """
+
+    if limit < 1:
+        raise ValueError("Observation limit must be at least one.")
+
+    columns = [*FEATURE_COLUMNS, TARGET_COLUMN]
+    if not database_exists(database_path):
+        return pd.DataFrame(columns=columns)
+
+    feature_names = ", ".join(f'"{column}"' for column in FEATURE_COLUMNS)
+    with _connect(database_path) as connection:
+        _ensure_schema(connection, database_path)
+        rows = connection.execute(
+            f"""
+            SELECT {feature_names}, actual_target
+            FROM prediction_observations
+            WHERE actual_target IS NOT NULL
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+
+    rows.reverse()
+    labeled = pd.DataFrame(rows, columns=columns)
+    labeled[TARGET_COLUMN] = labeled[TARGET_COLUMN].astype(int)
+    return labeled

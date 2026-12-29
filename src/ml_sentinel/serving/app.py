@@ -84,6 +84,7 @@ from ml_sentinel.control.guardrails import GuardedExecutor, GuardPolicy
 from ml_sentinel.control.kubernetes import (
     KubernetesConnection,
     KubernetesDeploymentAdapter,
+    KubernetesRetrainLauncher,
     default_namespace,
 )
 from ml_sentinel.policy.engine import PolicyAction, evaluate_policy_with_reason
@@ -166,7 +167,9 @@ CHAOS_PREDICTION_DELAY_MS = _chaos_prediction_delay_ms(
 
 # Real actions the API may run. Both act on its own Kubernetes Deployment:
 # the API never moves the MLflow alias or retrains inside the pod.
-API_REAL_ACTIONS = frozenset({PolicyAction.BLOCK_DEPLOYMENT, PolicyAction.ROLLBACK})
+API_REAL_ACTIONS = frozenset(
+    {PolicyAction.BLOCK_DEPLOYMENT, PolicyAction.ROLLBACK, PolicyAction.RETRAIN}
+)
 
 
 def build_action_executor(
@@ -176,7 +179,8 @@ def build_action_executor(
     """Dry-run unless ``ALLOWED_REAL_ACTIONS`` names actions to run for real.
 
     Real actions pause or roll back the API's Deployment through the
-    Kubernetes adapter and pass every safeguard, approval included.
+    Kubernetes adapter, or start a retraining Job that registers only a
+    candidate model, and pass every safeguard, approval included.
     """
 
     names = {name.strip().upper() for name in allowed_setting.split(",")} - {""}
@@ -201,6 +205,11 @@ def build_action_executor(
             dry_run=False,
             deployment_platform=adapter,
             rollback_target="deployment",
+            retrain_launcher=(
+                KubernetesRetrainLauncher(adapter)
+                if PolicyAction.RETRAIN in allowed
+                else None
+            ),
         ),
         # With DATABASE_URL, every replica shares cooldowns, the daily cap,
         # approvals, and the kill switch.

@@ -334,4 +334,4 @@ def test_controller_always_records_an_action_that_ran(isolated_audit_log):
         json.loads(line)["status"]
         for line in isolated_audit_log.read_text().splitlines()
     ]
-    assert statuses == ["BLOCKED", "COMPLETED", "FAILED"]
+    assert statuses == ["BLOCKED", "COMPLETED", "FAILED", "STARTED"]

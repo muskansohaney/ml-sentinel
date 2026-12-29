@@ -1,0 +1,26 @@
+# Creating Jobs lets the API run any pod in this namespace, so this is kept
+# out of the deployment-adapter component. The Jobs the API creates copy its
+# own pod template and get no Kubernetes API token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ml-sentinel-retrain-launcher
+  namespace: ml-sentinel
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ml-sentinel-retrain-launcher
+  namespace: ml-sentinel
+subjects:
+  - kind: ServiceAccount
+    name: ml-sentinel-api
+    namespace: ml-sentinel
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: ml-sentinel-retrain-launcher

@@ -1,0 +1,8 @@
+# Opt-in, on top of the deployment-adapter component: lets the API start an
+# approved RETRAIN as a Kubernetes Job (src/ml_sentinel/models/retrain_candidate.py)
+# with ALLOWED_REAL_ACTIONS including RETRAIN. The Job registers a candidate
+# model and never changes the MLflow production alias.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml

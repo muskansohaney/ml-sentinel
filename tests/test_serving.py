@@ -1191,13 +1191,13 @@ def test_api_executor_is_dry_run_unless_real_actions_are_allowed():
     assert app_module.ACTION_EXECUTOR.dry_run is True
 
 
-def test_api_accepts_only_deployment_actions():
+def test_api_accepts_only_cluster_actions():
     import ml_sentinel.serving.app as app_module
 
     def no_cluster():
         raise AssertionError("invalid settings must fail before connecting")
 
-    for setting in ("RETRAIN", "ROLLBACK,KEEP", "rollbak"):
+    for setting in ("KEEP", "ROLLBACK,KEEP", "rollbak"):
         with pytest.raises(ValueError, match="ALLOWED_REAL_ACTIONS accepts only"):
             app_module.build_action_executor(setting, connect=no_cluster)
 
@@ -1266,6 +1266,62 @@ def test_api_runs_an_approved_rollback_on_its_deployment(
     app_module.evaluate_monitoring(scheduled=True)
     assert len(recorded_events()) == 2
     assert sum(call["method"] == "PATCH" for call in api.calls) == patches
+
+
+def test_api_starts_a_retraining_job_only_when_retrain_is_allowed(
+    scheduled_audit_service,
+    monkeypatch,
+):
+    import ml_sentinel.control.actions as actions_module
+    from ml_sentinel.control.kubernetes import KubernetesConnection
+    from ml_sentinel.policy.engine import PolicyAction
+
+    from .test_kubernetes_adapter import SERVER, FakeKubernetesApi
+
+    app_module, _, recorded_events = scheduled_audit_service
+
+    def connect():
+        return KubernetesConnection(server=SERVER, token="t")
+
+    without_retrain = app_module.build_action_executor("ROLLBACK", connect=connect)
+    assert without_retrain.executor.retrain_launcher is None
+
+    def no_local_training(*_args, **_kwargs):
+        raise AssertionError("the API must not train or move an MLflow alias")
+
+    monkeypatch.setattr(actions_module, "retrain_and_validate", no_local_training)
+    monkeypatch.setattr(actions_module, "promote_model", no_local_training)
+    api = FakeKubernetesApi()
+    executor = app_module.build_action_executor("retrain", connect=connect)
+    executor.executor.deployment_platform._session = api
+    assert executor.policy.allowed_actions == {PolicyAction.RETRAIN}
+    assert executor.executor.retrain_launcher.adapter is executor.executor.deployment_platform
+    monkeypatch.setattr(app_module, "ACTION_EXECUTOR", executor)
+
+    import ml_sentinel.control.controller as controller_module
+
+    # Make the policy ask for retraining, as low model quality would.
+    def retrain(_signals):
+        return PolicyAction.RETRAIN, "model_quality_below_threshold"
+
+    monkeypatch.setattr(app_module, "evaluate_policy_with_reason", retrain)
+    monkeypatch.setattr(controller_module, "evaluate_policy_with_reason", retrain)
+    app_module.evaluate_monitoring(scheduled=True)
+    (event,) = recorded_events()
+    assert event["action"] == "RETRAIN"
+    assert event["guard"] == "pending_approval"
+    assert api.jobs == []
+
+    executor.approvals.approve(event["approval_id"], decided_by="operator")
+    app_module.evaluate_monitoring(scheduled=True)
+    events = recorded_events()
+    assert events[-1]["status"] == "STARTED"
+    assert events[-1]["approval_id"] == event["approval_id"]
+    (job,) = api.jobs
+    assert job["metadata"]["name"] in events[-1]["message"]
+    assert job["spec"]["template"]["spec"]["containers"][0]["command"][2] == (
+        "ml_sentinel.models.retrain_candidate"
+    )
 
 
 APPROVAL_TEST_TOKEN = "test-approval-token-0123456789"

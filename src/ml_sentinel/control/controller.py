@@ -27,7 +27,7 @@ DEFAULT_AUDIT_LOG_PATH: str | Path = "logs/decisions.jsonl"
 
 # Results of an action that ran or was attempted. These are always audited,
 # even when the caller asks to skip recording an unchanged decision.
-EXECUTED_STATUSES = frozenset({"COMPLETED", "BLOCKED", "FAILED"})
+EXECUTED_STATUSES = frozenset({"COMPLETED", "STARTED", "BLOCKED", "FAILED"})
 
 
 @dataclass(frozen=True)

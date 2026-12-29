@@ -1,6 +1,7 @@
 import pytest
 
 from ml_sentinel.monitoring.observations import (
+    load_labeled_observations,
     load_recent_predictions,
     load_recent_latency,
     record_prediction,
@@ -253,3 +254,29 @@ def test_shadow_comparison_includes_requests_the_candidate_served(store):
 
     assert (production.correct, production.incorrect) == (2, 1)
     assert (shadow.correct, shadow.incorrect) == (1, 2)
+
+
+def test_labeled_observations_are_recent_labeled_rows_oldest_first(store, tmp_path):
+    assert list(load_labeled_observations(tmp_path / "missing.sqlite3").columns) == [
+        "temperature", "pressure", "vibration", "load", "target",
+    ]
+
+    for index in range(6):
+        record_prediction(
+            store,
+            {"temperature": float(index), "pressure": 1.0, "vibration": 0.1, "load": 0.5},
+            prediction=1,
+            # Rows 1 and 4 never received a label.
+            actual_target=None if index in (1, 4) else index % 2,
+            model_version="1",
+        )
+
+    labeled = load_labeled_observations(store)
+    assert labeled["temperature"].tolist() == [0.0, 2.0, 3.0, 5.0]
+    assert labeled["target"].tolist() == [0, 0, 1, 1]
+    assert str(labeled["target"].dtype).startswith("int")
+
+    newest = load_labeled_observations(store, limit=2)
+    assert newest["temperature"].tolist() == [3.0, 5.0]
+    with pytest.raises(ValueError, match="at least one"):
+        load_labeled_observations(store, limit=0)

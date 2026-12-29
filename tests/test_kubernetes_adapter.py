@@ -1,4 +1,5 @@
 import copy
+from pathlib import Path
 from datetime import datetime, timezone
 
 import pytest
@@ -13,13 +14,16 @@ from ml_sentinel.control.kubernetes import (
     KubernetesConnection,
     KubernetesDeploymentAdapter,
     KubernetesError,
+    KubernetesRetrainLauncher,
     default_namespace,
+    retrain_job,
 )
 from ml_sentinel.policy.engine import PolicyAction
 
 SERVER = "https://cluster.test:6443"
 DEPLOYMENT_PATH = "/apis/apps/v1/namespaces/ml-sentinel/deployments/ml-sentinel-api"
 REPLICA_SETS_PATH = "/apis/apps/v1/namespaces/ml-sentinel/replicasets"
+JOBS_PATH = "/apis/batch/v1/namespaces/ml-sentinel/jobs"
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 
 
@@ -57,6 +61,7 @@ class FakeKubernetesApi:
     def __init__(self, images=("ml-sentinel:1", "ml-sentinel:2")):
         self.calls = []
         self.fail_with = None
+        self.jobs = []
         self.replica_sets = []
         for revision, image in enumerate(images, start=1):
             self.replica_sets.append(
@@ -119,6 +124,17 @@ class FakeKubernetesApi:
             return FakeResponse(200, copy.deepcopy(self.deployment))
         if path == REPLICA_SETS_PATH and method == "GET":
             return FakeResponse(200, {"items": copy.deepcopy(self.replica_sets)})
+        if path == JOBS_PATH and method == "GET":
+            return FakeResponse(200, {"items": copy.deepcopy(self.jobs)})
+        if path == JOBS_PATH and method == "POST":
+            job = copy.deepcopy(json)
+            job["metadata"]["name"] = (
+                f"{job['metadata'].pop('generateName')}{len(self.jobs) + 1}"
+            )
+            job["metadata"]["namespace"] = "ml-sentinel"
+            job["status"] = {}
+            self.jobs.append(job)
+            return FakeResponse(201, copy.deepcopy(job))
         return FakeResponse(404, {"message": f"no route {method} {path}"})
 
     def _patch(self, content_type, body):
@@ -371,3 +387,128 @@ def test_local_block_stays_unguarded(tmp_path):
 
     assert result.status == "BLOCKED"
     assert result.details == {"scope": "local_control_plane"}
+
+
+def manifest_deployment():
+    import yaml
+
+    path = Path(__file__).parents[1] / "deploy/kubernetes/base/deployment.yaml"
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_retrain_job_reuses_the_api_pod_without_its_server_parts():
+    deployment = manifest_deployment()
+    deployment["spec"]["template"]["spec"]["serviceAccountName"] = "ml-sentinel-api"
+    deployment["spec"]["template"]["spec"]["automountServiceAccountToken"] = True
+    api_spec = copy.deepcopy(deployment["spec"]["template"]["spec"])
+
+    job = retrain_job(deployment, "feature_drift")
+
+    assert job["kind"] == "Job"
+    assert job["metadata"]["generateName"] == "ml-sentinel-retrain-"
+    assert job["spec"]["backoffLimit"] == 0
+    assert job["spec"]["activeDeadlineSeconds"] > 0
+    assert job["spec"]["ttlSecondsAfterFinished"] > 0
+    template = job["spec"]["template"]
+    # Its own labels: the API Services must never route requests to it.
+    assert template["metadata"]["labels"]["app.kubernetes.io/name"] == (
+        "ml-sentinel-retrain"
+    )
+    assert "annotations" not in template["metadata"]
+    spec = template["spec"]
+    assert spec["restartPolicy"] == "Never"
+    assert spec["automountServiceAccountToken"] is False
+    assert "serviceAccountName" not in spec
+    (container,) = spec["containers"]
+    assert container["command"] == [
+        "python", "-m", "ml_sentinel.models.retrain_candidate",
+        "--reason", "feature_drift",
+    ]
+    for field in ("ports", "startupProbe", "readinessProbe", "livenessProbe", "lifecycle"):
+        assert field not in container
+    api_container = api_spec["containers"][0]
+    for field in ("image", "env", "envFrom", "volumeMounts", "securityContext", "resources"):
+        assert container[field] == api_container[field]
+    assert spec["volumes"] == api_spec["volumes"]
+    assert spec["securityContext"] == api_spec["securityContext"]
+    # The Deployment it was built from is unchanged.
+    assert deployment["spec"]["template"]["spec"] == api_spec
+
+
+def test_launcher_starts_one_retraining_job_at_a_time(api, adapter):
+    launcher = KubernetesRetrainLauncher(adapter)
+
+    started = launcher.start("approved_policy_decision")
+
+    assert started == {
+        "namespace": "ml-sentinel",
+        "job": "ml-sentinel-retrain-1",
+        "image": "ml-sentinel:2",
+    }
+    (post,) = [call for call in api.calls if call["method"] == "POST"]
+    assert post["url"] == SERVER + JOBS_PATH
+    assert post["headers"]["Authorization"] == "Bearer secret-token"
+    with pytest.raises(KubernetesError, match="ml-sentinel-retrain-1 is still running"):
+        launcher.start("approved_policy_decision")
+    assert len(api.jobs) == 1
+
+    api.jobs[0]["status"] = {"conditions": [{"type": "Failed", "status": "True"}]}
+    assert launcher.start("approved_policy_decision")["job"] == "ml-sentinel-retrain-2"
+    assert launcher.running_jobs() == ["ml-sentinel-retrain-2"]
+
+
+def test_real_retrain_with_a_launcher_starts_a_job_and_never_trains_here(
+    api, adapter, monkeypatch
+):
+    import ml_sentinel.control.actions as actions_module
+
+    def no_local_training(*_args, **_kwargs):
+        raise AssertionError("retraining must run in the Job, not in this process")
+
+    monkeypatch.setattr(actions_module, "retrain_and_validate", no_local_training)
+    monkeypatch.setattr(actions_module, "promote_model", no_local_training)
+    executor = ActionExecutor(
+        dry_run=False, retrain_launcher=KubernetesRetrainLauncher(adapter)
+    )
+
+    result = executor.execute(PolicyAction.RETRAIN)
+    assert result.status == "STARTED"
+    assert "ml-sentinel/ml-sentinel-retrain-1" in result.message
+    assert "never changes production" in result.message
+    assert result.details["job"] == "ml-sentinel-retrain-1"
+
+    result = executor.execute(PolicyAction.RETRAIN)
+    assert result.status == "FAILED"
+    assert "still running" in result.message
+
+    api.fail_with = 403
+    result = executor.execute(PolicyAction.RETRAIN)
+    assert result.status == "FAILED"
+    assert "forbidden by RBAC" in result.message
+
+
+def test_retrain_job_is_guarded_and_needs_approval(tmp_path, api, adapter):
+    guard = GuardedExecutor(
+        ActionExecutor(dry_run=False, retrain_launcher=KubernetesRetrainLauncher(adapter)),
+        GuardPolicy(
+            kill_switch_path=tmp_path / "actions.disabled",
+            state_path=tmp_path / "state.json",
+            approvals_path=tmp_path / "approvals.json",
+            allowed_actions=frozenset({PolicyAction.RETRAIN}),
+        ),
+    )
+
+    result = guard.execute(PolicyAction.RETRAIN)
+    assert result.details["guard"] == "pending_approval"
+    assert api.jobs == []
+
+    guard.approvals.approve(result.details["approval_id"], decided_by="operator")
+    result = guard.execute(PolicyAction.RETRAIN)
+    assert result.status == "STARTED"
+    assert len(api.jobs) == 1
+
+    # The 24-hour cooldown holds the next request even after the Job ends.
+    api.jobs[0]["status"] = {"conditions": [{"type": "Complete", "status": "True"}]}
+    result = guard.execute(PolicyAction.RETRAIN)
+    assert result.details["guard"] == "cooldown"
+    assert len(api.jobs) == 1

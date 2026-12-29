@@ -11,6 +11,13 @@ MODEL_NAME = "ml-sentinel-model"
 # them, so a deliberately broken demo model cannot become production.
 CANARY_DEMO_TAG = "ml_sentinel.canary_demo"
 
+# Tag on versions a retraining run registers: accepted ones became the
+# candidate; rejected ones scored worse than production, and rollback skips
+# them like demo versions.
+RETRAIN_JOB_TAG = "ml_sentinel.retrain_job"
+RETRAIN_ACCEPTED = "accepted"
+RETRAIN_REJECTED = "rejected"
+
 
 def get_client() -> MlflowClient:
     """Return an MLflow client using the configured tracking backend."""
@@ -80,7 +87,8 @@ def get_previous_version(
 ):
     """Return the highest registered version below the current version.
 
-    Versions tagged by the canary demo are skipped.
+    Versions tagged by the canary demo, and retrained versions that scored
+    worse than production, are skipped.
     """
     client = get_client()
 
@@ -108,6 +116,7 @@ def get_previous_version(
         for version in versions
         if int(version.version) < current_number
         and CANARY_DEMO_TAG not in (version.tags or {})
+        and (version.tags or {}).get(RETRAIN_JOB_TAG) != RETRAIN_REJECTED
     ]
 
     if not previous_versions:

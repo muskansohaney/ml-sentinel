@@ -6,6 +6,10 @@ back restores the pod template of the previous revision, as
 ``kubectl rollout undo`` does. The adapter talks to the Kubernetes API
 directly and needs only ``get`` and ``patch`` on the Deployment and
 ``list`` on ReplicaSets in its namespace.
+
+``KubernetesRetrainLauncher`` starts retraining as a Job built from the
+Deployment's own pod template, so it runs outside the API pods with the
+same image, settings, and data. It needs ``create`` and ``list`` on Jobs.
 """
 
 from __future__ import annotations
@@ -24,6 +28,16 @@ REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
 BLOCKED_REASON_ANNOTATION = "ml-sentinel.io/blocked-reason"
 BLOCKED_AT_ANNOTATION = "ml-sentinel.io/blocked-at"
 REQUEST_TIMEOUT_SECONDS = 10
+RETRAIN_JOB_NAME = "ml-sentinel-retrain"
+RETRAIN_COMMAND = ("python", "-m", "ml_sentinel.models.retrain_candidate")
+# Container fields that only make sense for the API server.
+SERVER_ONLY_FIELDS = (
+    "ports",
+    "startupProbe",
+    "readinessProbe",
+    "livenessProbe",
+    "lifecycle",
+)
 
 
 class KubernetesError(RuntimeError):
@@ -233,3 +247,110 @@ def _summary(deployment: dict) -> dict[str, Any]:
             BLOCKED_REASON_ANNOTATION
         ),
     }
+
+
+class KubernetesRetrainLauncher:
+    """Start retraining as a Kubernetes Job, at most one at a time."""
+
+    def __init__(
+        self,
+        adapter: KubernetesDeploymentAdapter,
+        *,
+        deadline_seconds: int = 1800,
+        keep_finished_seconds: int = 86400,
+    ) -> None:
+        self.adapter = adapter
+        self.deadline_seconds = deadline_seconds
+        self.keep_finished_seconds = keep_finished_seconds
+
+    @property
+    def _jobs_path(self) -> str:
+        return f"/apis/batch/v1/namespaces/{self.adapter.namespace}/jobs"
+
+    def running_jobs(self) -> list[str]:
+        """Names of retraining Jobs that have not finished."""
+
+        listing = self.adapter._request(
+            "GET",
+            self._jobs_path,
+            params={"labelSelector": f"app.kubernetes.io/name={RETRAIN_JOB_NAME}"},
+        )
+        return [
+            item["metadata"]["name"]
+            for item in listing.get("items", [])
+            if not _job_finished(item)
+        ]
+
+    def start(self, reason: str) -> dict[str, Any]:
+        """Create a retraining Job unless one is still running."""
+
+        running = self.running_jobs()
+        if running:
+            raise KubernetesError(
+                f"Retraining Job {running[0]} is still running; not starting another."
+            )
+        job = retrain_job(
+            self.adapter._get_deployment(),
+            reason,
+            deadline_seconds=self.deadline_seconds,
+            keep_finished_seconds=self.keep_finished_seconds,
+        )
+        created = self.adapter._request("POST", self._jobs_path, json=job)
+        return {
+            "namespace": created["metadata"].get("namespace", self.adapter.namespace),
+            "job": created["metadata"]["name"],
+            "image": created["spec"]["template"]["spec"]["containers"][0]["image"],
+        }
+
+
+def retrain_job(
+    deployment: dict,
+    reason: str,
+    *,
+    deadline_seconds: int = 1800,
+    keep_finished_seconds: int = 86400,
+) -> dict[str, Any]:
+    """A Job that runs retraining with the Deployment's image and settings.
+
+    The pod keeps the API's environment, volumes, security settings, and
+    resources, but gets its own labels, so the API Services never send it
+    traffic, and no Kubernetes API token.
+    """
+
+    pod_spec = copy.deepcopy(deployment["spec"]["template"]["spec"])
+    container = pod_spec["containers"][0]
+    for field in SERVER_ONLY_FIELDS:
+        container.pop(field, None)
+    container["command"] = [*RETRAIN_COMMAND, "--reason", reason]
+    container.pop("args", None)
+    pod_spec["containers"] = [container]
+    pod_spec.pop("serviceAccountName", None)
+    pod_spec.pop("serviceAccount", None)
+    pod_spec.pop("terminationGracePeriodSeconds", None)
+    pod_spec["automountServiceAccountToken"] = False
+    pod_spec["restartPolicy"] = "Never"
+
+    labels = {
+        "app.kubernetes.io/name": RETRAIN_JOB_NAME,
+        "app.kubernetes.io/part-of": "ml-sentinel",
+    }
+    return {
+        "apiVersion": "batch/v1",
+        "kind": "Job",
+        "metadata": {"generateName": f"{RETRAIN_JOB_NAME}-", "labels": labels},
+        "spec": {
+            # A failed run is not retried: the next approved RETRAIN decides.
+            "backoffLimit": 0,
+            "activeDeadlineSeconds": deadline_seconds,
+            "ttlSecondsAfterFinished": keep_finished_seconds,
+            "template": {"metadata": {"labels": labels}, "spec": pod_spec},
+        },
+    }
+
+
+def _job_finished(job: dict) -> bool:
+    return any(
+        condition.get("type") in ("Complete", "Failed")
+        and condition.get("status") == "True"
+        for condition in job.get("status", {}).get("conditions", [])
+    )

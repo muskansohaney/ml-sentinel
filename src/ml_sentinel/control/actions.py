@@ -13,10 +13,14 @@ from ml_sentinel.registry.model_registry import (
 )
 
 if TYPE_CHECKING:
-    from ml_sentinel.control.kubernetes import KubernetesDeploymentAdapter
+    from ml_sentinel.control.kubernetes import (
+        KubernetesDeploymentAdapter,
+        KubernetesRetrainLauncher,
+    )
 
 ROLLBACK_TARGETS = ("model", "deployment")
 BLOCK_REASON = "ML Sentinel policy decision: BLOCK_DEPLOYMENT"
+RETRAIN_JOB_REASON = "approved_policy_decision"
 
 
 @dataclass(frozen=True)
@@ -40,6 +44,11 @@ class ActionExecutor:
     platform's Deployment. ``rollback_target`` chooses what a real ROLLBACK
     reverts: the MLflow ``production`` alias (``"model"``, the default) or
     the Deployment's previous revision (``"deployment"``).
+
+    With a ``retrain_launcher``, a real RETRAIN starts a retraining Job
+    and returns ``STARTED``; the Job registers a ``candidate`` and never
+    changes ``production``. Without one, it retrains in this process and
+    promotes a candidate that passes validation.
     """
 
     def __init__(
@@ -49,6 +58,7 @@ class ActionExecutor:
         model_output_path: str | Path = "models/model.joblib",
         deployment_platform: KubernetesDeploymentAdapter | None = None,
         rollback_target: str = "model",
+        retrain_launcher: KubernetesRetrainLauncher | None = None,
     ) -> None:
         if rollback_target not in ROLLBACK_TARGETS:
             raise ValueError(
@@ -61,6 +71,7 @@ class ActionExecutor:
         self.model_output_path = Path(model_output_path)
         self.deployment_platform = deployment_platform
         self.rollback_target = rollback_target
+        self.retrain_launcher = retrain_launcher
 
     def execute(self, action: PolicyAction) -> ActionResult:
         """Execute a policy action."""
@@ -93,6 +104,9 @@ class ActionExecutor:
                 status="DRY_RUN",
                 message="Retraining workflow would be started.",
             )
+
+        if self.retrain_launcher is not None:
+            return self._start_retrain_job()
 
         if not self.training_data_path.exists():
             return ActionResult(
@@ -141,6 +155,27 @@ class ActionExecutor:
                     },
                 },
             },
+        )
+
+    def _start_retrain_job(self) -> ActionResult:
+        try:
+            job = self.retrain_launcher.start(RETRAIN_JOB_REASON)
+        except Exception as exc:
+            return ActionResult(
+                action=PolicyAction.RETRAIN,
+                status="FAILED",
+                message=f"Starting the retraining Job failed: {exc}",
+                details={"scope": "kubernetes"},
+            )
+
+        return ActionResult(
+            action=PolicyAction.RETRAIN,
+            status="STARTED",
+            message=(
+                f"Started retraining Job {job['namespace']}/{job['job']}. It "
+                "registers a candidate model and never changes production."
+            ),
+            details={"scope": "kubernetes", **job},
         )
 
     def _rollback(self) -> ActionResult:

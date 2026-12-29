@@ -56,7 +56,8 @@ Everything below runs locally without AWS. Actions that change models, such as r
 - Experiment tracking and model versioning with MLflow
 - Cross-validated model evaluation and optional candidate benchmarks
 - Validation and canary-checked promotion through the `production` alias
-- Rollback to the previous registered version, skipping canary demo versions
+- Rollback to the previous registered version, skipping canary demo versions and rejected retrained versions
+- Retraining as a Kubernetes Job that offers the new model as the `candidate`, never as production
 - Serving that follows the `production` alias without a restart
 
 ### ML Observability
@@ -110,7 +111,8 @@ A stale-model scenario sends healthy traffic through the control loop with a sup
 To inject a latency fault into a running API, set `CHAOS_PREDICTION_DELAY_MS` (0 by default, at most 10000). Every prediction then waits that long inside the measured latency, as a slow release would, and the API logs a warning at startup. It is meant for chaos tests only; on Kubernetes, setting it in the Deployment creates a new revision that a [rollback](#kubernetes-adapter) removes.
 
 ### Not Yet Built
-- Real retraining or MLflow alias rollback from the API; it can only pause or roll back its Deployment
+- Promotion or MLflow alias rollback from the API, by design: a person promotes a candidate, and the API only pauses or rolls back its Deployment
+- Retraining validation that weights recent data: the held-out rows are mostly reference data, so a model retrained after drift is judged mostly on the old distribution. On kind, a model retrained on 600 drifted rows scored 0.5995 against production's 0.6006 and was rejected
 - Fewer skew false positives: when labeled quality sits near its 0.6 threshold, sampling noise in one feature matches the suspected-skew pattern. On kind, normal traffic at quality 0.56 with one noisy feature asked to block the deployment; the request waited for approval and was rejected
 - A narrower rejection: rejecting a request holds every request for that action for 24 hours, so a genuine problem in that window is suppressed until the rejection expires
 - Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
@@ -184,7 +186,7 @@ Holdout metrics include balanced accuracy, the mean of each class's recall. A mo
 
 ### Promotion Validation
 
-Automatic retraining scores the candidate and the current production model on the same rows: the 20% validation split the new training run held out, which the candidate has not seen. The candidate is promoted only when its balanced accuracy is at least the current model's. Metrics that each version logged at training time are not compared, because each was measured on that version's own validation data. Production version 4 showed why: it predicted class 1 for every request, and its logged F1 of 0.95 on mostly class-1 data beat a retrained model's 0.45, so the old check blocked a fix that the shared-data check accepts (balanced accuracy 0.585 against 0.500). Comparing logged metrics is still available by calling `validate_and_promote` without evaluation data.
+Automatic retraining scores the candidate and the current production model on the same rows: the 20% validation split the new training run held out, which the candidate has not seen. The candidate is promoted only when its balanced accuracy is at least the current model's. Metrics that each version logged at training time are not compared, because each was measured on that version's own validation data. Production version 4 showed why: it predicted class 1 for every request, and its logged F1 of 0.95 on mostly class-1 data beat a retrained model's 0.45, so the old check blocked a fix that the shared-data check accepts (balanced accuracy 0.585 against 0.500). Comparing logged metrics is still available by calling `validate_and_promote` without evaluation data. This in-process path promotes a passing candidate; the API never uses it. An approved `RETRAIN` from the API runs the [retraining Job](#retraining-job) instead, which only offers a candidate.
 
 An optional benchmark compares the logistic-regression baseline with CPU-only XGBoost and LightGBM candidates using the same folds. Logistic regression remains the default; benchmarking does not register or promote the candidates.
 
@@ -215,9 +217,9 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 The local reliability loop runs end to end: the API serves the production model, optionally sends a share of predictions to a candidate, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test.
 
-The API also runs on Kubernetes, as two replicas that [share state in Postgres](#shared-state-in-postgres). The [manifests](#kubernetes-deployment) and the [Kubernetes adapter](#kubernetes-adapter) were tested on a local kind cluster with in-cluster MLflow and Postgres servers. With [real actions enabled](#real-actions-from-the-api), the API paused and rolled back its own Deployment, each only after a person approved it.
+The API also runs on Kubernetes, as two replicas that [share state in Postgres](#shared-state-in-postgres). The [manifests](#kubernetes-deployment) and the [Kubernetes adapter](#kubernetes-adapter) were tested on a local kind cluster with in-cluster MLflow and Postgres servers. With [real actions enabled](#real-actions-from-the-api), the API paused and rolled back its own Deployment, and started a [retraining Job](#retraining-job), each only after a person approved it.
 
-By default, every action is dry-run: decisions are audited, but nothing is retrained, rolled back, or blocked. Real actions are opt-in and pass the [safeguards](#safeguards-for-real-actions), approval included. The API itself never retrains or moves the MLflow `production` alias.
+By default, every action is dry-run: decisions are audited, but nothing is retrained, rolled back, or blocked. Real actions are opt-in and pass the [safeguards](#safeguards-for-real-actions), approval included. The API never trains in its own pods and never moves the MLflow `production` alias; retraining offers a candidate that a person promotes.
 
 See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
@@ -243,6 +245,7 @@ The test suite includes a local MLflow acceptance path that trains and registers
 
 - `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a headless `ml-sentinel-api-pods` Service that lists every API pod, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
 - `components/shared-state`: runs the API as two replicas that [share state in Postgres](#shared-state-in-postgres). It adds a Postgres 18.7 server (the version CI tests against) with a 1 Gi volume, sets `DATABASE_URL` from the `ml-sentinel-postgres` Secret, replaces the API's state volume with per-pod scratch space, and switches to rolling updates that start a new pod before stopping an old one.
+- `components/deployment-adapter` and `components/retrain-job`: opt-in permissions for [real actions](#real-actions-from-the-api); see the [Kubernetes adapter](#kubernetes-adapter) and the [retraining Job](#retraining-job).
 - `local`: `base` with the `shared-state` component, plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus, Alertmanager, and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
 
 With `base` alone, the API runs as one replica with the `Recreate` strategy: state is in files on a `ReadWriteOnce` volume, and the process runs its own monitoring schedule. With `shared-state`, as in `local`, two replicas share Postgres and one of them runs the schedule. The API runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Before a pod stops, it keeps serving for 5 seconds while the Service stops routing to it, so replacing a pod does not refuse requests. Prometheus scrape annotations point at `/metrics`. Postgres also runs as non-root with a read-only root filesystem.
@@ -311,7 +314,7 @@ executor = GuardedExecutor(
 )
 ```
 
-By default the API pod gets no service account token. The opt-in `deploy/kubernetes/components/deployment-adapter` component adds a ServiceAccount and a Role limited to `get` and `patch` on the `ml-sentinel-api` Deployment and `list` on ReplicaSets; add it to an overlay with `components: [../components/deployment-adapter]`. Outside a pod, build a `KubernetesConnection` with the API server URL, a token, and a CA bundle. The tests run the adapter against a fake Kubernetes API, so no cluster is contacted.
+By default the API pod gets no service account token. The opt-in `deploy/kubernetes/components/deployment-adapter` component adds a ServiceAccount and a Role limited to `get` and `patch` on the `ml-sentinel-api` Deployment and `list` on ReplicaSets; add it to an overlay with `components: [../components/deployment-adapter]`. The `retrain-job` component, added on top of it, lets the API start [retraining Jobs](#retraining-job). Outside a pod, build a `KubernetesConnection` with the API server URL, a token, and a CA bundle. The tests run the adapter against a fake Kubernetes API, so no cluster is contacted.
 
 ## Drift Monitoring API
 
@@ -445,9 +448,9 @@ A refused action returns the status `SUPPRESSED`, and its audit event names the 
 
 #### Real Actions from the API
 
-The API builds its executor once at startup from `ALLOWED_REAL_ACTIONS`, a comma-separated list that is empty by default. Empty keeps every action dry-run, exactly as before. It accepts only `BLOCK_DEPLOYMENT` and `ROLLBACK`; anything else stops the API at startup.
+The API builds its executor once at startup from `ALLOWED_REAL_ACTIONS`, a comma-separated list that is empty by default. Empty keeps every action dry-run, exactly as before. It accepts `BLOCK_DEPLOYMENT`, `ROLLBACK`, and `RETRAIN`; anything else stops the API at startup.
 
-When it names actions, the API wraps a real `ActionExecutor` in `GuardedExecutor` with those actions allowed, so every safeguard applies, approval included. Both actions act on the API's own Deployment through the [Kubernetes adapter](#kubernetes-adapter): `BLOCK_DEPLOYMENT` pauses it, and `ROLLBACK` restores its previous revision. The API never moves the MLflow `production` alias and never retrains; a `RETRAIN` decision is suppressed with `not_allowed`. Real actions need the pod's service account, so the API exits at startup outside a pod or without the `deployment-adapter` component.
+When it names actions, the API wraps a real `ActionExecutor` in `GuardedExecutor` with those actions allowed, so every safeguard applies, approval included. Each acts through the [Kubernetes adapter](#kubernetes-adapter): `BLOCK_DEPLOYMENT` pauses the API's own Deployment, `ROLLBACK` restores its previous revision, and `RETRAIN` starts a [retraining Job](#retraining-job), which needs the `retrain-job` component as well. A `RETRAIN` that is not allowed is suppressed with `not_allowed`. The API never moves the MLflow `production` alias. Real actions need the pod's service account, so the API exits at startup outside a pod or without the `deployment-adapter` component.
 
 To enable rollbacks on a cluster, add the component to your overlay and set the setting, either in the overlay or on a running cluster (a later `kubectl apply -k` resets a value set this way):
 
@@ -473,6 +476,39 @@ kubectl -n ml-sentinel exec deploy/ml-sentinel-api -- \
 ```
 
 A rollback restores the previous pod template, so the pod restarts, and settings set in the template's `env` revert with it; ConfigMap values do not. Rolling back to a revision from before the component was added also removes the service account, so later real actions fail until it is restored. Safeguard state, approvals, and the audit log live on the volume, so cooldowns survive the restart. A paused Deployment cannot be rolled back until a person resumes it; the attempt is recorded as `FAILED`.
+
+#### Retraining Job
+
+An approved `RETRAIN` starts a Kubernetes Job and is audited with the status `STARTED`; the API pods never train. The Job copies the API's pod template, so it runs the same image with the same settings, reference data, and database, but it gets its own labels (the API Services never send it traffic), no probes or ports, and no Kubernetes API token. It is not retried if it fails (`backoffLimit: 0`), it is stopped after 30 minutes, and Kubernetes deletes it a day after it finishes. While one is still running, another is not started; the attempt is recorded as `FAILED`. The 24-hour retrain cooldown applies as for any real action.
+
+The Job runs `python -m ml_sentinel.models.retrain_candidate`, which you can also run by hand against any registry:
+
+1. It trains on the reference data plus the 1,000 most recent predictions that received a label, and needs at least 50 of them (`--min-labeled`).
+2. It scores the new model and the `production` model on the same held-out 20% of that data, which the new model has not seen.
+3. A model that scores at least as well gets the `candidate` alias and the tag `ml_sentinel.retrain_job=accepted`. The [shadow canary](#drift-monitoring-api) then compares it with production on live traffic, and a person decides whether to promote it.
+4. A model that scores worse gets no alias and the tag `ml_sentinel.retrain_job=rejected`, and model rollback skips it.
+
+It never changes the `production` alias, and checks at the end that it did not change. It refuses to run without a production model, with too few labeled predictions, or when the `candidate` alias points to a version that retraining did not register, such as a [canary demo](#canary-demo) model or one a person assigned. It prints one JSON line with the decision and both scores, and exits with code 1 when it refuses.
+
+To enable it on a cluster, add both components to your overlay and allow the action:
+
+```yaml
+components:
+  - ../components/deployment-adapter
+  - ../components/retrain-job
+```
+
+```bash
+kubectl -n ml-sentinel patch configmap ml-sentinel-config \
+  --patch '{"data": {"ALLOWED_REAL_ACTIONS": "RETRAIN"}}'
+kubectl -n ml-sentinel rollout restart deployment/ml-sentinel-api
+kubectl -n ml-sentinel get jobs -l app.kubernetes.io/name=ml-sentinel-retrain
+kubectl -n ml-sentinel logs job/<name> | tail -1
+```
+
+The `retrain-job` component grants `create` and `list` on Jobs in the namespace. Creating Jobs lets the API run any pod there, which is why it is a separate component; the Jobs the API itself creates have no Kubernetes API access.
+
+On kind, with both API replicas sharing Postgres and `ALLOWED_REAL_ACTIONS=RETRAIN`, 600 labeled drifted requests made the scheduled check ask for retraining. Before approval, no Job existed. After approval through `/approvals`, the next check started the Job 8 seconds later, and it finished in 10 seconds. It trained on 5,600 rows, scored 0.5995 against production's 0.6006, and rejected its model: version 2 got the `rejected` tag and no alias, and `production` stayed at version 1. The policy kept asking for retraining, and the cooldown held it: no second Job started.
 
 #### Approving a Real Action
 

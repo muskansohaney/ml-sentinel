@@ -191,6 +191,29 @@ def test_adapter_component_grants_only_what_the_adapter_calls():
     }
 
 
+
+def test_retrain_component_grants_only_job_create_and_list():
+    retrain_dir = KUBE_DIR / "components" / "retrain-job"
+    component = yaml.safe_load((retrain_dir / "kustomization.yaml").read_text())
+    assert component["kind"] == "Component"
+    # The service account comes from the deployment-adapter component.
+    assert "patches" not in component
+    documents = [
+        doc
+        for entry in component["resources"]
+        for doc in load_documents(retrain_dir / entry)
+    ]
+    role = find(documents, "Role", "ml-sentinel-retrain-launcher")
+    binding = find(documents, "RoleBinding", "ml-sentinel-retrain-launcher")
+
+    assert role["rules"] == [
+        {"apiGroups": ["batch"], "resources": ["jobs"], "verbs": ["create", "list"]}
+    ]
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": "ml-sentinel-api", "namespace": "ml-sentinel"}
+    ]
+    assert binding["roleRef"]["name"] == role["metadata"]["name"]
+
 def test_images_match_ci_publishing_and_local_builds():
     import subprocess
 
