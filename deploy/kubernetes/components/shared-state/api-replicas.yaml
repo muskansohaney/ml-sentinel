@@ -1,0 +1,26 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-sentinel-api
+spec:
+  # Two replicas sharing Postgres; the rolling update strategy is set in
+  # kustomization.yaml.
+  replicas: 2
+  template:
+    spec:
+      containers:
+        - name: api
+          env:
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ml-sentinel-postgres
+                  key: password
+            # Kubernetes substitutes the variable defined above.
+            - name: DATABASE_URL
+              value: postgresql://sentinel:$(POSTGRES_PASSWORD)@ml-sentinel-postgres:5432/sentinel
+      volumes:
+        # Only a replica's own kill switch file is left under logs/.
+        - name: state
+          persistentVolumeClaim: null
+          emptyDir: {}

@@ -215,7 +215,7 @@ The platform will evolve incrementally, with architectural decisions documented 
 
 The local reliability loop runs end to end: the API serves the production model, optionally sends a share of predictions to a candidate, records predictions, evaluates drift, quality, latency, and model age on a schedule, and audits the policy decision. Every chaos scenario listed above has a synthetic test.
 
-The API also runs on Kubernetes. The [manifests](#kubernetes-deployment) and the [Kubernetes adapter](#kubernetes-adapter) were tested on a local kind cluster with an in-cluster MLflow server. With [real actions enabled](#real-actions-from-the-api), the API paused and rolled back its own Deployment, each only after a person approved it.
+The API also runs on Kubernetes, as two replicas that [share state in Postgres](#shared-state-in-postgres). The [manifests](#kubernetes-deployment) and the [Kubernetes adapter](#kubernetes-adapter) were tested on a local kind cluster with in-cluster MLflow and Postgres servers. With [real actions enabled](#real-actions-from-the-api), the API paused and rolled back its own Deployment, each only after a person approved it.
 
 By default, every action is dry-run: decisions are audited, but nothing is retrained, rolled back, or blocked. Real actions are opt-in and pass the [safeguards](#safeguards-for-real-actions), approval included. The API itself never retrains or moves the MLflow `production` alias.
 
@@ -241,10 +241,11 @@ The test suite includes a local MLflow acceptance path that trains and registers
 
 `deploy/kubernetes` holds Kustomize manifests for running the API on a cluster:
 
-- `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
-- `local`: `base` plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus, Alertmanager, and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
+- `base`: the `ml-sentinel` namespace, the API Deployment (image `ghcr.io/muskansohaney/ml-sentinel:latest`, published by CI) and Service on port 8000, a headless `ml-sentinel-api-pods` Service that lists every API pod, a ConfigMap of runtime settings, and a 1 Gi volume mounted at `/app/logs` for observations, the audit log, and safeguard state.
+- `components/shared-state`: runs the API as two replicas that [share state in Postgres](#shared-state-in-postgres). It adds a Postgres 18.7 server (the version CI tests against) with a 1 Gi volume, sets `DATABASE_URL` from the `ml-sentinel-postgres` Secret, replaces the API's state volume with per-pod scratch space, and switches to rolling updates that start a new pod before stopping an old one.
+- `local`: `base` with the `shared-state` component, plus an in-cluster MLflow server (`ghcr.io/mlflow/mlflow`, the version pinned in `requirements.txt`) that stores the registry and serves model artifacts, Prometheus, Alertmanager, and Grafana with the project's alert rules and dashboard, and a single-node [kind](https://kind.sigs.k8s.io/) cluster file. It swaps the API image for `ml-sentinel:local`, built and loaded into kind as shown below.
 
-The API runs as one replica with the `Recreate` strategy: observations are a SQLite file on a `ReadWriteOnce` volume, and each process runs its own monitoring schedule. It runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Prometheus scrape annotations point at `/metrics`.
+With `base` alone, the API runs as one replica with the `Recreate` strategy: state is in files on a `ReadWriteOnce` volume, and the process runs its own monitoring schedule. With `shared-state`, as in `local`, two replicas share Postgres and one of them runs the schedule. The API runs as the image's non-root user (uid 10001) with a read-only root filesystem, and its startup, readiness, and liveness probes call `GET /health`. Before a pod stops, it keeps serving for 5 seconds while the Service stops routing to it, so replacing a pod does not refuse requests. Prometheus scrape annotations point at `/metrics`. Postgres also runs as non-root with a read-only root filesystem.
 
 The reference data is DVC-tracked and not in the image, so the API reads it from a ConfigMap you create. The API exits at startup until the registry has a model under the `production` alias, so the pod restarts until one is registered.
 
@@ -253,6 +254,9 @@ kind create cluster --config deploy/kubernetes/local/kind-cluster.yaml
 docker build --tag ml-sentinel:local .
 kind load docker-image ml-sentinel:local --name ml-sentinel
 kubectl apply -k deploy/kubernetes/local
+# The database password; the API and Postgres pods wait for it.
+kubectl -n ml-sentinel create secret generic ml-sentinel-postgres \
+  --from-literal=password="$(openssl rand -hex 24)"
 kubectl -n ml-sentinel create configmap ml-sentinel-reference \
   --from-file=reference.csv=data/reference/reference.csv
 kubectl -n ml-sentinel port-forward svc/mlflow 5000:5000
@@ -267,7 +271,7 @@ kubectl -n ml-sentinel port-forward svc/prometheus 9090:9090
 kubectl -n ml-sentinel port-forward svc/alertmanager 9093:9093
 ```
 
-In the cluster, Prometheus scrapes the `ml-sentinel-api` Service and evaluates the same [alert rules](#local-monitoring-dashboard) as Docker Compose; Grafana provisions the **ML Sentinel Reliability** dashboard. Grafana starts with its default `admin`/`admin` login and asks for a new password; both Services are reachable only through port-forwarding. Prometheus keeps 2 days of history in the pod, which is lost when the pod is replaced. Both run as non-root with read-only root filesystems. Grafana uses the plugins bundled in its pinned image (`GF_PLUGINS_PREINSTALL_DISABLED`): on a read-only filesystem, its startup plugin updates fail and leave the Prometheus datasource unregistered. Kustomize cannot read files outside its folder, so `deploy/kubernetes/local/monitoring/files` holds copies of the rules, Alertmanager config, dashboard, and Grafana provisioning from `monitoring/`; a test fails if they differ, so copy changes across.
+In the cluster, Prometheus scrapes every API pod, found through the headless `ml-sentinel-api-pods` Service, and evaluates the same [alert rules](#local-monitoring-dashboard) as Docker Compose; Grafana provisions the **ML Sentinel Reliability** dashboard. Grafana starts with its default `admin`/`admin` login and asks for a new password; both Services are reachable only through port-forwarding. Prometheus keeps 2 days of history in the pod, which is lost when the pod is replaced. Both run as non-root with read-only root filesystems. Grafana uses the plugins bundled in its pinned image (`GF_PLUGINS_PREINSTALL_DISABLED`): on a read-only filesystem, its startup plugin updates fail and leave the Prometheus datasource unregistered. Kustomize cannot read files outside its folder, so `deploy/kubernetes/local/monitoring/files` holds copies of the rules, Alertmanager config, dashboard, and Grafana provisioning from `monitoring/`; a test fails if they differ, so copy changes across.
 
 Keep the local port at 5000 when forwarding MLflow: the server accepts only the hosts in its `--allowed-hosts` list and answers `403 Invalid Host header` to others, such as `localhost:15000`.
 
@@ -275,7 +279,7 @@ These steps were run on a kind cluster (Kubernetes 1.37) with the `deployment-ad
 
 Real traffic also triggered both actions on kind, with no signals supplied by hand. Traffic came from a pod in the cluster running the project's data generator. A release that set `CHAOS_PREDICTION_DELAY_MS=800` pushed P95 latency to about 800 ms; within a minute the scheduled evaluation asked to roll back, `MLHighPredictionLatency` and `MLActionAwaitingApproval` reached Alertmanager, and after approval through `/approvals` the next evaluation rolled the Deployment back, latency returned to about 2 ms, and a repeated request was held by the cooldown. Training-serving skew traffic then lowered quality to 0.46 with only `temperature` drifting; after approval, the next evaluation paused the Deployment, and a later slow release stayed at zero replicas while the paused revision kept serving.
 
-Plan for about 6 GB of free disk for the kind node and the API, MLflow, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; the API peaked at about 300 MiB in the cluster, under its 1 Gi limit. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits; Alertmanager used about 20 MiB of its 128 Mi.
+Plan for about 6 GB of free disk for the kind node and the API, MLflow, Postgres, Prometheus, and Grafana images. The MLflow server uses about 1.6 GiB of memory, so its limit is 2 Gi; each API replica peaked at about 300 MiB in the cluster, under its 1 Gi limit, and Postgres at about 120 MiB of its 512 Mi. Grafana peaked at about 270 MiB and Prometheus at about 45 MiB, under their 512 Mi limits; Alertmanager used about 20 MiB of its 128 Mi.
 
 The API reads `REFERENCE_DATA_PATH`, `MONITORING_DB_PATH`, and `DECISION_LOG_PATH` from the environment when set; the defaults are the project's `data/reference/reference.csv`, `logs/monitoring.sqlite3`, and `logs/decisions.jsonl`. `tests/test_kubernetes_manifests.py` checks that the manifests agree with the Dockerfile, the `/health` endpoint, the pinned MLflow version, and the settings the code reads. For other clusters, use `base`, pin the image to a published commit with `kustomize edit set image ghcr.io/muskansohaney/ml-sentinel:sha-<commit>` in your overlay rather than relying on `latest`, and point `MLFLOW_TRACKING_URI` at your MLflow server. Applying the manifests does not change any registry alias.
 
@@ -352,7 +356,14 @@ With `DATABASE_URL`, processes also share two things that were per process:
 
 Checked with two API processes sharing one Postgres and a deliberately broken candidate given half the traffic. Process A held the schedule, and traffic went only to B. A judged the 80 predictions B had served, blocked the candidate, and B then sent all of its next 40 requests to production. After A was killed with `SIGKILL`, B took over the schedule within 3 seconds (one interval) and kept the block. Only the process holding the schedule wrote scheduled decisions to the audit log.
 
-Monitoring gauges, such as drift, quality, and the canary comparison, are updated by the process that evaluates, so on other processes they keep their last or initial values. When scraping several replicas, read them from the process where `ml_sentinel_monitoring_scheduler_leader` is 1. The Deployment stays at one replica until the Kubernetes manifests are updated for this.
+Monitoring gauges, such as drift, quality, and the canary comparison, are updated by the process that evaluates, so on other processes they keep their last or initial values. The dashboard therefore reads each gauge from the pod that evaluated most recently (the one with the newest `ml_sentinel_monitoring_last_evaluation_timestamp_seconds`) and sums counters across pods, so each panel shows one series with one process or several; a test keeps new panels to this rule. Alert rules already require a recent evaluation on the same pod, so a pod that has not evaluated cannot fire them; `MLCanaryFallback` sums fallbacks across pods, because the pod that served a failed candidate request may not be the one evaluating.
+
+The `local` overlay runs two replicas this way. On kind, with the `deployment-adapter` component, `ALLOWED_REAL_ACTIONS=ROLLBACK`, and continuous labeled traffic through the API Service:
+
+- Exactly one pod reported `ml_sentinel_monitoring_scheduler_leader` 1, Prometheus scraped both pods, and both counted the same recent predictions, whichever pod had served them.
+- A release with `CHAOS_PREDICTION_DELAY_MS=800` raised P95 latency to 802 ms, and the leader asked to roll back. Both pods listed the same pending request; it was approved through the load-balanced Service, and 16 seconds later the leader rolled the Deployment back to the fast revision. The audit log in Postgres recorded the rollback as completed once, the approval as used, and the next request as held by the cooldown.
+- After the leader pod was deleted, the other pod took over the schedule within 8 seconds, and the replacement pod joined as a standby. Every dashboard query returned one series: quality showed the leader's 0.608, where the standby's own gauge still read 0.
+- With the 5-second pause before a pod stops, no request failed while two pods were deleted and the Deployment was restarted; without it, 5 of about 4,100 requests failed while pods were replaced.
 
 The Postgres tests run when `TEST_DATABASE_URL` is set and are skipped otherwise; each test uses its own schema and drops it afterwards. CI runs them against a throwaway Postgres 18.7 service and fails rather than skipping when it is missing. To run them locally:
 

@@ -242,7 +242,8 @@ def test_cluster_monitoring_uses_the_project_alerts_and_dashboard():
             ROOT / source
         ).read_bytes(), f"copy {source} to {MONITORING_DIR / 'files' / copy}"
 
-    # Same scrape settings as Docker Compose, pointed at the API Service.
+    # Same scrape settings as Docker Compose, pointed at every API pod
+    # through the headless Service.
     compose_config = yaml.safe_load(
         (ROOT / "monitoring" / "prometheus" / "prometheus.yml").read_text()
     )
@@ -251,11 +252,20 @@ def test_cluster_monitoring_uses_the_project_alerts_and_dashboard():
     )
     (compose_job,) = compose_config["scrape_configs"]
     (cluster_job,) = cluster_config["scrape_configs"]
-    service = find(kustomization_resources(KUBE_DIR / "base"), "Service", "ml-sentinel-api")
-    port = service["spec"]["ports"][0]["port"]
-    assert cluster_job["static_configs"] == [{"targets": [f"ml-sentinel-api:{port}"]}]
-    for config, job in ((compose_config, compose_job), (cluster_config, cluster_job)):
-        job.pop("static_configs")
+    base = kustomization_resources(KUBE_DIR / "base")
+    service = find(base, "Service", "ml-sentinel-api")
+    pods = find(base, "Service", "ml-sentinel-api-pods")
+    assert pods["spec"]["clusterIP"] == "None"
+    assert pods["spec"]["selector"] == service["spec"]["selector"]
+    assert pods["spec"]["ports"] == service["spec"]["ports"]
+    (discovery,) = cluster_job["dns_sd_configs"]
+    assert discovery["names"] == ["ml-sentinel-api-pods"]
+    assert (discovery["type"], discovery["port"]) == (
+        "A",
+        pods["spec"]["ports"][0]["port"],
+    )
+    compose_job.pop("static_configs")
+    cluster_job.pop("dns_sd_configs")
     assert cluster_config == compose_config
 
 
@@ -312,3 +322,69 @@ def test_approval_token_comes_from_an_optional_secret():
     assert "value" not in item
     reference = item["valueFrom"]["secretKeyRef"]
     assert reference == {"name": "ml-sentinel-approval", "key": "token", "optional": True}
+
+
+SHARED_STATE_DIR = KUBE_DIR / "components" / "shared-state"
+
+
+def test_local_overlay_runs_replicas_on_shared_postgres():
+    local = yaml.safe_load((KUBE_DIR / "local" / "kustomization.yaml").read_text())
+    assert "../components/shared-state" in local["components"]
+
+    component = yaml.safe_load((SHARED_STATE_DIR / "kustomization.yaml").read_text())
+    assert component["kind"] == "Component"
+    patches = yaml.dump(component["patches"])
+    # The files volume is gone; only Postgres holds state.
+    assert "$patch: delete" in patches and "ml-sentinel-state" in patches
+    assert "maxUnavailable: 0" in patches and "RollingUpdate" in patches
+
+    (replicas,) = load_documents(SHARED_STATE_DIR / "api-replicas.yaml")
+    assert replicas["spec"]["replicas"] >= 2
+    spec = replicas["spec"]["template"]["spec"]
+    (state,) = spec["volumes"]
+    assert state == {"name": "state", "persistentVolumeClaim": None, "emptyDir": {}}
+    (container,) = spec["containers"]
+    names = [variable["name"] for variable in container["env"]]
+    # Kubernetes only substitutes variables defined earlier in the list.
+    assert names.index("POSTGRES_PASSWORD") < names.index("DATABASE_URL")
+    env = {variable["name"]: variable for variable in container["env"]}
+    assert env["POSTGRES_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "ml-sentinel-postgres",
+        "key": "password",
+    }
+    url = env["DATABASE_URL"]["value"]
+
+    postgres = load_documents(SHARED_STATE_DIR / "postgres.yaml")
+    service = find(postgres, "Service", "ml-sentinel-postgres")
+    deployment = find(postgres, "Deployment", "ml-sentinel-postgres")
+    (database,) = deployment["spec"]["template"]["spec"]["containers"]
+    database_env = {variable["name"]: variable for variable in database["env"]}
+    user = database_env["POSTGRES_USER"]["value"]
+    name = database_env["POSTGRES_DB"]["value"]
+    port = service["spec"]["ports"][0]["port"]
+    assert url == (
+        f"postgresql://{user}:$(POSTGRES_PASSWORD)@ml-sentinel-postgres:{port}/{name}"
+    )
+    assert database_env["POSTGRES_PASSWORD"]["valueFrom"] == env["POSTGRES_PASSWORD"][
+        "valueFrom"
+    ]
+
+
+def test_cluster_postgres_matches_the_ci_version_and_runs_locked_down():
+    ci = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text())
+    ci_image = ci["jobs"]["tests"]["services"]["postgres"]["image"]
+
+    deployment = find(
+        load_documents(SHARED_STATE_DIR / "postgres.yaml"),
+        "Deployment",
+        "ml-sentinel-postgres",
+    )
+    pod = deployment["spec"]["template"]["spec"]
+    (container,) = pod["containers"]
+    assert container["image"] == ci_image
+    assert deployment["spec"]["strategy"]["type"] == "Recreate"
+    assert pod["automountServiceAccountToken"] is False
+    assert pod["securityContext"]["runAsNonRoot"] is True
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert container["securityContext"]["allowPrivilegeEscalation"] is False
+    assert "limits" in container["resources"]

@@ -42,7 +42,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_monitoring_observation_count",
+          "expr": "max ((ml_sentinel_monitoring_observation_count) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -84,7 +84,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_monitoring_quality_observation_count",
+          "expr": "max ((ml_sentinel_monitoring_quality_observation_count) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -153,7 +153,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_monitoring_evaluated",
+          "expr": "max ((ml_sentinel_monitoring_evaluated) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -222,7 +222,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_drift_detected",
+          "expr": "max ((ml_sentinel_drift_detected) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -298,7 +298,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_monitoring_drift_share",
+          "expr": "max ((ml_sentinel_monitoring_drift_share) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "Drift share",
           "refId": "A"
         }
@@ -374,7 +374,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_model_quality",
+          "expr": "max ((ml_sentinel_model_quality) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "Model quality",
           "refId": "A"
         }
@@ -416,7 +416,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_drifted_feature_count",
+          "expr": "max ((ml_sentinel_drifted_feature_count) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -485,7 +485,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_feature_drift_detected",
+          "expr": "max by (feature) ((ml_sentinel_feature_drift_detected) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "legendFormat": "{{feature}}",
           "refId": "A"
@@ -556,7 +556,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_feature_drift_score",
+          "expr": "max by (feature) ((ml_sentinel_feature_drift_score) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "{{feature}}",
           "refId": "A"
         }
@@ -626,7 +626,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_prediction_drift_detected",
+          "expr": "max ((ml_sentinel_prediction_drift_detected) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -700,7 +700,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_prediction_drift_score",
+          "expr": "max ((ml_sentinel_prediction_drift_score) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "Prediction drift score",
           "refId": "A"
         }
@@ -752,12 +752,12 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_monitoring_average_latency_ms",
+          "expr": "max ((ml_sentinel_monitoring_average_latency_ms) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "Average latency",
           "refId": "A"
         },
         {
-          "expr": "ml_sentinel_monitoring_p95_latency_ms",
+          "expr": "max ((ml_sentinel_monitoring_p95_latency_ms) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "P95 latency",
           "refId": "B"
         }
@@ -818,7 +818,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_model_health_score",
+          "expr": "max ((ml_sentinel_model_health_score) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -876,7 +876,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_model_age_days",
+          "expr": "max ((ml_sentinel_model_age_days) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -925,7 +925,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_shadow_canary_accuracy",
+          "expr": "max by (model) ((ml_sentinel_shadow_canary_accuracy) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "legendFormat": "{{model}}",
           "refId": "A"
         }
@@ -995,7 +995,7 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_shadow_canary_blocked",
+          "expr": "max ((ml_sentinel_shadow_canary_blocked) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         }
@@ -1105,12 +1105,12 @@
       },
       "targets": [
         {
-          "expr": "ml_sentinel_canary_traffic_active + 2 * (1 - ml_sentinel_canary_traffic_active) * (ml_sentinel_canary_traffic_percent > bool 0) * ml_sentinel_shadow_canary_active",
+          "expr": "max ((ml_sentinel_canary_traffic_active + 2 * (1 - ml_sentinel_canary_traffic_active) * (ml_sentinel_canary_traffic_percent > bool 0) * ml_sentinel_shadow_canary_active) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "A"
         },
         {
-          "expr": "ml_sentinel_canary_traffic_percent",
+          "expr": "max ((ml_sentinel_canary_traffic_percent) and on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds))))",
           "instant": true,
           "refId": "B"
         }
@@ -1207,7 +1207,7 @@
       },
       "targets": [
         {
-          "expr": "increase(ml_sentinel_canary_fallback_total[5m])",
+          "expr": "sum(increase(ml_sentinel_canary_fallback_total[5m]))",
           "legendFormat": "fallbacks",
           "refId": "A"
         }

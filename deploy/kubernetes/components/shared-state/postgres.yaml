@@ -1,0 +1,106 @@
+# One Postgres server for the API replicas' shared state.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ml-sentinel-postgres-data
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ml-sentinel-postgres
+  labels:
+    app.kubernetes.io/name: ml-sentinel-postgres
+spec:
+  replicas: 1
+  # The data volume is ReadWriteOnce: stop the old pod first.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ml-sentinel-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ml-sentinel-postgres
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        # The postgres user of the Alpine image.
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          image: postgres:18.7-alpine
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: POSTGRES_USER
+              value: sentinel
+            - name: POSTGRES_DB
+              value: sentinel
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: ml-sentinel-postgres
+                  key: password
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "sentinel", "-d", "sentinel"]
+            periodSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "sentinel", "-d", "sentinel"]
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: ml-sentinel-postgres-data
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ml-sentinel-postgres
+  labels:
+    app.kubernetes.io/name: ml-sentinel-postgres
+spec:
+  selector:
+    app.kubernetes.io/name: ml-sentinel-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres

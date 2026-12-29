@@ -85,8 +85,8 @@ groups:
           description: On the same labeled live requests, the candidate model's accuracy trails production by more than the shadow canary threshold.
       - alert: MLCanaryFallback
         expr: |
-          increase(ml_sentinel_canary_fallback_total[5m]) > 0
-          and time() - ml_sentinel_monitoring_last_evaluation_timestamp_seconds < 600
+          sum(increase(ml_sentinel_canary_fallback_total[5m])) > 0
+          and on() time() - max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds) < 600
         for: 1m
         labels:
           severity: warning

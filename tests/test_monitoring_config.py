@@ -37,12 +37,28 @@ def alert_threshold(alert_name, metric, operator):
     return float(match.group(1))
 
 
+# Gauge panels show the pod that evaluated most recently, so with several
+# replicas they read the one running the schedule.
+FRESHEST_POD = (
+    "on(instance) (ml_sentinel_monitoring_last_evaluation_timestamp_seconds"
+    " == scalar(max(ml_sentinel_monitoring_last_evaluation_timestamp_seconds)))"
+)
+
+
+def plots(expression, metric):
+    """Whether a dashboard query plots ``metric`` from the freshest pod."""
+
+    return expression.startswith("max") and f"(({metric}) and {FRESHEST_POD})" in (
+        expression
+    )
+
+
 def dashboard_threshold(metric):
     panels = json.loads(DASHBOARD_PATH.read_text())["panels"]
     matching = [
         panel
         for panel in panels
-        if any(target.get("expr") == metric for target in panel.get("targets", []))
+        if any(plots(target.get("expr", ""), metric) for target in panel.get("targets", []))
     ]
     assert len(matching) == 1, f"expected one panel plotting {metric}"
     steps = matching[0]["fieldConfig"]["defaults"]["thresholds"]["steps"]
@@ -106,7 +122,7 @@ def test_latency_dashboard_threshold_matches_policy_default():
         panel
         for panel in panels
         if any(
-            target.get("expr") == "ml_sentinel_monitoring_p95_latency_ms"
+            plots(target.get("expr", ""), "ml_sentinel_monitoring_p95_latency_ms")
             for target in panel.get("targets", [])
         )
     )
@@ -136,7 +152,7 @@ def test_readme_alert_table_matches_alert_rules():
         for rule in group["rules"]:
             freshness = re.search(
                 r"ml_sentinel_monitoring_last_evaluation_timestamp_seconds"
-                r"\s*<\s*(\d+)",
+                r"\)?\s*<\s*(\d+)",
                 rule["expr"],
             )
             assert freshness, f"{rule['alert']} has no freshness condition"
@@ -173,3 +189,18 @@ def test_dashboard_panels_have_unique_ids_and_do_not_overlap():
             for y in range(grid["y"], grid["y"] + grid["h"]):
                 assert (x, y) not in cells, f"panel {panel['id']} overlaps"
                 cells.add((x, y))
+
+
+def test_dashboard_reads_gauges_from_the_freshest_pod_and_sums_counters():
+    """With several API replicas, gauges come from the pod that evaluated
+    most recently and counters are summed, so each panel shows one series."""
+
+    for panel in json.loads(DASHBOARD_PATH.read_text())["panels"]:
+        for target in panel.get("targets", []):
+            expression = target.get("expr", "")
+            if "_total" in expression:
+                assert expression.startswith("sum"), panel["title"]
+            else:
+                assert expression.startswith("max") and FRESHEST_POD in expression, (
+                    panel["title"]
+                )

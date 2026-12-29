@@ -5,9 +5,10 @@ metadata:
   labels:
     app.kubernetes.io/name: ml-sentinel-api
 spec:
-  # One replica only: observations live in a SQLite file on a ReadWriteOnce
-  # volume, and each process runs its own monitoring schedule. Recreate
-  # stops the old pod before the new one opens the same files.
+  # One replica only: state lives in files on a ReadWriteOnce volume, and
+  # each process runs its own monitoring schedule. Recreate stops the old
+  # pod before the new one opens the same files. The shared-state component
+  # moves state to Postgres and runs several replicas.
   replicas: 1
   strategy:
     type: Recreate
@@ -23,7 +24,8 @@ spec:
         prometheus.io/port: "8000"
         prometheus.io/path: /metrics
     spec:
-      # The scheduled monitoring thread may take up to 30 s to stop.
+      # The pre-stop pause plus up to 30 s for the scheduled monitoring
+      # thread to stop.
       terminationGracePeriodSeconds: 40
       # The API does not call the Kubernetes API unless the
       # deployment-adapter component gives it a service account.
@@ -74,6 +76,12 @@ spec:
               memory: 512Mi
             limits:
               memory: 1Gi
+          # Keep serving while the Service stops routing to this pod, so
+          # replacing a pod does not refuse requests already on their way.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           # Loading the model from MLflow can take a while at startup.
           startupProbe:
             httpGet:
