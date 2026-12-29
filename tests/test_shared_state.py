@@ -232,3 +232,55 @@ def test_controller_audits_to_postgres(postgres_url):
         "scheduled",
     )
     datetime.fromisoformat(event["timestamp"]).astimezone(timezone.utc)
+
+
+def test_one_leader_at_a_time(postgres_url):
+    from ml_sentinel.storage import LeaderLock
+
+    first = LeaderLock(postgres_url, "job")
+    second = LeaderLock(postgres_url, "job")
+    other_job = LeaderLock(postgres_url, "other-job")
+    try:
+        assert first.try_acquire() is True
+        assert second.try_acquire() is False
+        assert first.try_acquire() is True  # still held
+        assert other_job.try_acquire() is True
+
+        first.release()
+        assert second.try_acquire() is True
+        assert first.try_acquire() is False
+    finally:
+        for lock in (first, second, other_job):
+            lock.release()
+
+
+def test_leadership_moves_when_the_leader_loses_its_connection(postgres_url):
+    import psycopg
+
+    from ml_sentinel.storage import LeaderLock
+
+    leader = LeaderLock(postgres_url, "job")
+    standby = LeaderLock(postgres_url, "job")
+    try:
+        assert leader.try_acquire() is True
+        pid = leader._connection.info.backend_pid
+        with psycopg.connect(postgres_url, autocommit=True) as admin:
+            admin.execute("SELECT pg_terminate_backend(%s)", (pid,))
+
+        assert standby.try_acquire() is True
+        # The old leader notices on its next attempt and does not lead.
+        with pytest.raises(psycopg.OperationalError):
+            leader.try_acquire()
+        assert leader.held is False
+        assert leader.try_acquire() is False
+    finally:
+        leader.release()
+        standby.release()
+
+
+def test_without_postgres_every_process_leads(tmp_path):
+    from ml_sentinel.storage import LeaderLock
+
+    assert LeaderLock(None, "job").try_acquire() is True
+    assert LeaderLock(tmp_path / "state.sqlite3", "job").try_acquire() is True
+

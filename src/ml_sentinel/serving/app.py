@@ -30,6 +30,7 @@ from ml_sentinel.drift.detector import (
 from ml_sentinel.monitoring.metrics import (
     CANARY_FALLBACK_COUNT,
     CANARY_TRAFFIC_ACTIVE,
+    MONITORING_SCHEDULER_LEADER,
     CANARY_TRAFFIC_PERCENT,
     DRIFT_DETECTED,
     DRIFTED_FEATURE_COUNT,
@@ -58,6 +59,7 @@ from ml_sentinel.monitoring.metrics import (
     PREDICTION_LATENCY,
     QUALITY_COUNT,
 )
+from ml_sentinel.storage import LeaderLock, locked_document, read_document
 from ml_sentinel.monitoring.observations import (
     MAX_PRODUCTION_OBSERVATIONS,
     MIN_PRODUCTION_OBSERVATIONS,
@@ -486,14 +488,69 @@ _canary_lock = threading.Lock()
 # traffic until a later comparison no longer blocks it.
 _blocked_candidate_version: str | None = None
 
+# With DATABASE_URL, the block is shared through Postgres, so a replica that
+# did not run the comparison also stops routing to a blocked candidate.
+CANARY_STATE_DOCUMENT = "canary_traffic"
+CANARY_STATE_REFRESH_SECONDS = 5.0
+_canary_refresh_lock = threading.Lock()
+_canary_state_checked_at: float | None = None
+_canary_state_readable = True
+
+
+def _refresh_shared_canary_state() -> None:
+    """Re-read the shared block at most every few seconds.
+
+    Only one thread reads at a time and none holds the canary lock while
+    reading, so a slow database delays at most that one request.
+    """
+
+    global _blocked_candidate_version, _canary_state_checked_at
+    global _canary_state_readable
+
+    if not DATABASE_URL:
+        return
+    now = time.monotonic()
+    if (
+        _canary_state_checked_at is not None
+        and now - _canary_state_checked_at < CANARY_STATE_REFRESH_SECONDS
+    ):
+        return
+    if not _canary_refresh_lock.acquire(blocking=False):
+        return
+    try:
+        _canary_state_checked_at = now
+        try:
+            blocked = read_document(DATABASE_URL, CANARY_STATE_DOCUMENT).get(
+                "blocked_candidate_version"
+            )
+        except Exception:
+            logger.warning(
+                "Could not read the shared canary state; production serves "
+                "every request until it can be read.",
+                exc_info=True,
+            )
+            with _canary_lock:
+                _canary_state_readable = False
+            return
+        with _canary_lock:
+            _blocked_candidate_version = blocked
+            _canary_state_readable = True
+    finally:
+        _canary_refresh_lock.release()
+
 
 def canary_traffic_active(candidate_version: str | None) -> bool:
     """Whether the candidate currently serves a share of predictions."""
 
     if candidate_version is None or CANARY_TRAFFIC_PERCENT_SETTING <= 0:
         return False
+    _refresh_shared_canary_state()
     with _canary_lock:
-        return candidate_version != _blocked_candidate_version
+        # Unknown shared state pauses the split: production is the safe side.
+        return (
+            _canary_state_readable
+            and candidate_version != _blocked_candidate_version
+        )
 
 
 def route_to_candidate(candidate_version: str | None) -> bool:
@@ -524,7 +581,27 @@ def update_canary_traffic(
             _blocked_candidate_version = shadow_canary.candidate_version
         elif shadow_canary is not None or candidate_version is None:
             _blocked_candidate_version = None
+        blocked = _blocked_candidate_version
+    _share_canary_block(blocked)
     CANARY_TRAFFIC_ACTIVE.set(1 if canary_traffic_active(candidate_version) else 0)
+
+
+def _share_canary_block(blocked: str | None) -> None:
+    """Publish this evaluation's block to the other replicas."""
+
+    global _canary_state_checked_at, _canary_state_readable
+
+    if not DATABASE_URL:
+        return
+    try:
+        with locked_document(DATABASE_URL, CANARY_STATE_DOCUMENT) as state:
+            state["blocked_candidate_version"] = blocked
+    except Exception:
+        logger.warning("Could not share the canary state.", exc_info=True)
+        return
+    with _canary_lock:
+        _canary_state_checked_at = time.monotonic()
+        _canary_state_readable = True
 
 
 def update_shadow_canary_metrics(
@@ -823,15 +900,32 @@ def start_scheduled_monitoring(
     )
     if interval <= 0:
         logger.info("Scheduled monitoring is disabled.")
+        MONITORING_SCHEDULER_LEADER.set(0)
         return None
 
+    # With DATABASE_URL, replicas share one schedule: only the process
+    # holding the lock evaluates, and another takes over if it goes away.
+    leader = LeaderLock(DATABASE_URL or None, "monitoring-scheduler")
+
+    def scheduled_evaluation() -> None:
+        try:
+            leading = leader.try_acquire()
+        except Exception:
+            MONITORING_SCHEDULER_LEADER.set(0)
+            raise
+        MONITORING_SCHEDULER_LEADER.set(1 if leading else 0)
+        if leading:
+            evaluate_monitoring(scheduled=True)
+
+    def run() -> None:
+        try:
+            run_scheduled_monitoring(stop_event, interval, scheduled_evaluation)
+        finally:
+            leader.release()
+            MONITORING_SCHEDULER_LEADER.set(0)
+
     worker = threading.Thread(
-        target=run_scheduled_monitoring,
-        args=(
-            stop_event,
-            interval,
-            lambda: evaluate_monitoring(scheduled=True),
-        ),
+        target=run,
         name="ml-sentinel-monitoring",
         daemon=True,
     )

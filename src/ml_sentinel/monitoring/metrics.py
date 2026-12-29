@@ -81,6 +81,11 @@ MONITORING_DRIFT_SHARE = Gauge(
     "Share of monitored production features detected as drifted.",
 )
 
+MONITORING_SCHEDULER_LEADER = Gauge(
+    "ml_sentinel_monitoring_scheduler_leader",
+    "1 when this process runs the scheduled monitoring evaluation.",
+)
+
 MONITORING_EVALUATED = Gauge(
     "ml_sentinel_monitoring_evaluated",
     "Whether enough production observations were available for evaluation.",

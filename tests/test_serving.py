@@ -1,4 +1,5 @@
 import mlflow
+from prometheus_client import generate_latest
 import numpy as np
 import pandas as pd
 import pytest
@@ -645,6 +646,28 @@ def test_scheduled_monitoring_can_be_disabled():
     import ml_sentinel.serving.app as app_module
 
     assert app_module.start_scheduled_monitoring(threading.Event(), 0) is None
+
+
+def test_without_postgres_the_process_leads_its_own_schedule(monkeypatch):
+    import threading
+    import time
+
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "DATABASE_URL", "")
+    calls = []
+    monkeypatch.setattr(app_module, "evaluate_monitoring", lambda **k: calls.append(k))
+    stop = threading.Event()
+    worker = app_module.start_scheduled_monitoring(stop, 0.02)
+    deadline = time.monotonic() + 5
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert 'ml_sentinel_monitoring_scheduler_leader 1.0' in generate_latest().decode()
+    stop.set()
+    worker.join(timeout=5)
+
+    assert calls and calls[0] == {"scheduled": True}
+    assert 'ml_sentinel_monitoring_scheduler_leader 0.0' in generate_latest().decode()
 
 
 def test_app_lifespan_runs_scheduled_monitoring(client, monkeypatch):
@@ -1415,3 +1438,128 @@ def test_canary_demo_traffic_blocks_bad_candidate_and_pauses_split(
         "http://testserver", 20, seed=12, session=client, timeout=None
     )
     assert {served_by for served_by, _ in after_block} == {"production"}
+
+
+# Replicas sharing state through Postgres. These use the client fixture so
+# the API loads the test registry before they import it.
+def test_replicas_share_one_monitoring_schedule(client, postgres_url, monkeypatch):
+    import threading
+    import time
+
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "DATABASE_URL", postgres_url)
+    evaluating_threads = []
+    monkeypatch.setattr(
+        app_module,
+        "evaluate_monitoring",
+        lambda **kwargs: evaluating_threads.append(threading.get_ident()),
+    )
+
+    def wait_for(condition):
+        deadline = time.monotonic() + 10
+        while not condition() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert condition()
+
+    stops = [threading.Event(), threading.Event()]
+    workers = [app_module.start_scheduled_monitoring(stop, 0.02) for stop in stops]
+    try:
+        wait_for(lambda: len(evaluating_threads) >= 10)
+        assert len(set(evaluating_threads)) == 1
+        leader_index = [worker.ident for worker in workers].index(
+            evaluating_threads[0]
+        )
+
+        # The leader stops; the other replica takes over the schedule.
+        stops[leader_index].set()
+        workers[leader_index].join(timeout=5)
+        standby = workers[1 - leader_index].ident
+        wait_for(lambda: standby in evaluating_threads)
+    finally:
+        for stop, worker in zip(stops, workers):
+            stop.set()
+            worker.join(timeout=5)
+
+
+def _shadow_block(version):
+    from ml_sentinel.serving.app import ShadowCanaryResponse
+
+    return ShadowCanaryResponse(
+        candidate_version=version,
+        labeled_count=40,
+        production_accuracy=0.9,
+        candidate_accuracy=0.4,
+        threshold=0.02,
+        decision="BLOCK",
+    )
+
+
+@pytest.fixture
+def canary_replica(client, postgres_url, monkeypatch):
+    """The API's canary state on a shared database, resettable to act as
+    another replica that has not seen the comparison."""
+
+    import ml_sentinel.serving.app as app_module
+
+    monkeypatch.setattr(app_module, "DATABASE_URL", postgres_url)
+    monkeypatch.setattr(app_module, "CANARY_TRAFFIC_PERCENT_SETTING", 50.0)
+    monkeypatch.setattr(app_module, "_blocked_candidate_version", None)
+    monkeypatch.setattr(app_module, "_canary_state_checked_at", None)
+    monkeypatch.setattr(app_module, "_canary_state_readable", True)
+
+    def as_another_replica():
+        app_module._blocked_candidate_version = None
+        app_module._canary_state_checked_at = None
+
+    return app_module, as_another_replica
+
+
+def test_a_canary_block_reaches_replicas_that_did_not_compare(canary_replica):
+    from ml_sentinel.storage import locked_document
+
+    app_module, as_another_replica = canary_replica
+
+    app_module.update_canary_traffic("9", _shadow_block("9"))
+    as_another_replica()
+
+    assert app_module.canary_traffic_active("9") is False
+    assert app_module.canary_traffic_active("10") is True
+
+    with locked_document(app_module.DATABASE_URL, "canary_traffic") as state:
+        state["blocked_candidate_version"] = None
+    as_another_replica()
+    assert app_module.canary_traffic_active("9") is True
+
+
+def test_shared_canary_state_is_read_at_most_every_few_seconds(
+    canary_replica, monkeypatch
+):
+    app_module, as_another_replica = canary_replica
+    reads = []
+    real_read = app_module.read_document
+
+    def counting_read(*args):
+        reads.append(args)
+        return real_read(*args)
+
+    monkeypatch.setattr(app_module, "read_document", counting_read)
+    as_another_replica()
+
+    for _ in range(50):
+        app_module.canary_traffic_active("9")
+
+    assert len(reads) == 1
+
+
+def test_unreadable_canary_state_pauses_the_split(canary_replica, monkeypatch):
+    app_module, as_another_replica = canary_replica
+
+    def failing_read(*args):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(app_module, "read_document", failing_read)
+    as_another_replica()
+
+    assert app_module.canary_traffic_active("9") is False
+    assert app_module.route_to_candidate("9") is False

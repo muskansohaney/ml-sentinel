@@ -312,3 +312,77 @@ def recent_events(location: str | Path, limit: int = 20) -> list[dict]:
     with path.open(encoding="utf-8") as file:
         lines = [line for line in file if line.strip()]
     return [json.loads(line) for line in lines[-limit:]]
+
+
+class LeaderLock:
+    """Elect one process, among those sharing a database, to do a job.
+
+    On Postgres, :meth:`try_acquire` takes a session-level advisory lock
+    on a dedicated connection without waiting. The holder keeps it while
+    that connection lives; if the process exits or loses the connection,
+    Postgres releases the lock and another process takes it at its next
+    attempt. Without Postgres there is nobody to share with, so every
+    attempt succeeds.
+    """
+
+    def __init__(self, location: str | Path | None, name: str) -> None:
+        self.url = str(location) if location and is_postgres(location) else None
+        self.key = advisory_key(f"leader:{name}")
+        self._lock = threading.Lock()
+        self._connection = None
+        self._held = False
+
+    def try_acquire(self) -> bool:
+        """Whether this process holds the lock, taking it if it is free."""
+
+        if self.url is None:
+            return True
+        import psycopg
+
+        with self._lock:
+            try:
+                if self._connection is None or self._connection.closed:
+                    self._held = False
+                    self._connection = psycopg.connect(
+                        self.url,
+                        autocommit=True,
+                        connect_timeout=10,
+                        # Notice a silently dropped connection, so a stale
+                        # holder does not believe it still leads.
+                        keepalives=1,
+                        keepalives_idle=30,
+                        keepalives_interval=10,
+                        keepalives_count=3,
+                    )
+                if self._held:
+                    # The session is alive, so the lock is still ours.
+                    self._connection.execute("SELECT 1")
+                else:
+                    self._held = bool(
+                        self._connection.execute(
+                            "SELECT pg_try_advisory_lock(%s)", (self.key,)
+                        ).fetchone()[0]
+                    )
+            except Exception:
+                self._close()
+                raise
+            return self._held
+
+    @property
+    def held(self) -> bool:
+        return self.url is None or self._held
+
+    def release(self) -> None:
+        """Give up the lock, so another process can take it at once."""
+
+        with self._lock:
+            self._close()
+
+    def _close(self) -> None:
+        self._held = False
+        if self._connection is not None:
+            try:
+                self._connection.close()
+            except Exception:  # pragma: no cover - already broken
+                pass
+            self._connection = None
