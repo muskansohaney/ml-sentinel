@@ -46,6 +46,43 @@ jobs:
       - name: Run test suite
         run: pytest -q
 
+  # Checks the Terraform and applies every environment to Moto, a local AWS
+  # emulator. No AWS account or credentials are used, and nothing is created
+  # in AWS.
+  terraform:
+    runs-on: ubuntu-24.04
+    services:
+      moto:
+        image: motoserver/moto:5.2.7
+        ports:
+          - 15000:5000
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.3"
+          # The wrapper adds output to stdout, which breaks `show -json`.
+          terraform_wrapper: false
+      - name: Check formatting
+        run: terraform -chdir=infra/terraform fmt -check -recursive
+      - name: Validate each environment
+        run: |
+          for environment in dev staging prod; do
+            terraform -chdir=infra/terraform/environments/$environment init -backend=false -input=false >/dev/null
+            terraform -chdir=infra/terraform/environments/$environment validate -no-color
+          done
+      - name: Wait for Moto
+        run: |
+          for attempt in $(seq 30); do
+            curl -sf -o /dev/null http://127.0.0.1:15000/moto-api/ && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Apply, check, and destroy on Moto
+        env:
+          MOTO_ENDPOINT: http://127.0.0.1:15000
+        run: infra/terraform/scripts/check-with-moto.sh
+
   # Builds the image on every run. Pushes to main also publish it to the
   # GitHub Container Registry as `latest` and `sha-<commit>`; pull requests
   # only build.

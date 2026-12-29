@@ -115,7 +115,7 @@ To inject a latency fault into a running API, set `CHAOS_PREDICTION_DELAY_MS` (0
 - Retraining validation that weights recent data: the held-out rows are mostly reference data, so a model retrained after drift is judged mostly on the old distribution. On kind, a model retrained on 600 drifted rows scored 0.5995 against production's 0.6006 and was rejected
 - Fewer skew false positives: when labeled quality sits near its 0.6 threshold, sampling noise in one feature matches the suspected-skew pattern. On kind, normal traffic at quality 0.56 with one noisy feature asked to block the deployment; the request waited for approval and was rejected
 - A narrower rejection: rejecting a request holds every request for that action for 24 hours, so a genuine problem in that window is suppressed until the rejection expires
-- Cloud deployment; the Terraform scaffold in `infra/terraform` has not been applied
+- Cloud deployment: the [Terraform](#cloud-infrastructure) creates only S3 storage and an IAM policy, it is tested on an AWS emulator and has never been applied to AWS, and nothing runs the app in AWS
 
 ## Architecture
 
@@ -225,7 +225,7 @@ See [Not Yet Built](#not-yet-built) for the remaining gaps.
 
 ## Local CI and Container Image
 
-The GitHub Actions workflow runs the test suite and builds the container image on pushes to `main`, pull requests targeting `main`, and manual dispatches. Pushes to `main` also publish the image to the GitHub Container Registry as `ghcr.io/muskansohaney/ml-sentinel`, tagged `latest` and `sha-<short commit>`; pull requests and manual runs only build it. To run the same checks locally:
+The GitHub Actions workflow runs the test suite, [checks the Terraform](#cloud-infrastructure) on an AWS emulator, and builds the container image on pushes to `main`, pull requests targeting `main`, and manual dispatches. Pushes to `main` also publish the image to the GitHub Container Registry as `ghcr.io/muskansohaney/ml-sentinel`, tagged `latest` and `sha-<short commit>`; pull requests and manual runs only build it. To run the same checks locally:
 
 ```bash
 python -m pip install -r requirements-dev.txt
@@ -315,6 +315,24 @@ executor = GuardedExecutor(
 ```
 
 By default the API pod gets no service account token. The opt-in `deploy/kubernetes/components/deployment-adapter` component adds a ServiceAccount and a Role limited to `get` and `patch` on the `ml-sentinel-api` Deployment and `list` on ReplicaSets; add it to an overlay with `components: [../components/deployment-adapter]`. The `retrain-job` component, added on top of it, lets the API start [retraining Jobs](#retraining-job). Outside a pod, build a `KubernetesConnection` with the API server URL, a token, and a CA bundle. The tests run the adapter against a fake Kubernetes API, so no cluster is contacted.
+
+## Cloud Infrastructure
+
+`infra/terraform` is an optional, never-applied AWS scaffold; local development does not need it, and no AWS account is required to work on this project. Each environment (`dev`, `staging`, `prod`) is its own Terraform root and creates two private S3 buckets, for MLflow artifacts and for data, and an IAM policy scoped to them that is not attached to anything. See [infra/terraform/README.md](infra/terraform/README.md).
+
+The scaffold is tested without AWS. `infra/terraform/scripts/check-with-moto.sh` applies each environment to [Moto](https://github.com/getmoto/moto), an open-source AWS emulator running locally, with fake credentials. It checks that every bucket blocks public access, uses AES256 encryption, and denies requests without TLS, and that the IAM policy is attached to nothing. It then plans again and destroys everything. It works in a temporary copy, so no state files reach the repository:
+
+```bash
+docker run -d --rm --name ml-sentinel-moto -p 127.0.0.1:15000:5000 motoserver/moto:5.2.7
+MOTO_ENDPOINT=http://127.0.0.1:15000 infra/terraform/scripts/check-with-moto.sh   # or: ... dev
+docker stop ml-sentinel-moto
+```
+
+It needs Terraform, the AWS CLI, and Python 3. CI runs it on every push, after `terraform fmt -check` and `terraform validate`. A run of all three environments takes under 3 minutes. The check fails when a setting is wrong: with public ACLs allowed on one bucket, it stopped with `public access not fully blocked`.
+
+Moto ignores tags that the AWS provider sends with `CreateBucket`, so the second plan always wants to add bucket tags, and the bucket policy that depends on those buckets shows as unknown until apply. The check allows exactly those two changes and fails on any other. Real AWS stores the tags, so they are not checked here.
+
+Applying to real AWS creates billable resources and needs explicit approval and your own credentials; it has not been done.
 
 ## Drift Monitoring API
 
